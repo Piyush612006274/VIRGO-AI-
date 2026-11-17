@@ -1,0 +1,326 @@
+VIRGO - FUNCTION STATUS AND DETAILED UPGRADE SPECIFICATIONS
+Updated: 5 November 2026 (IST)
+Original target deadline: before 10 November 2026
+
+Legend: ✅✅ = completed within the tested supported scope.
+        ✅❌ = implemented in part; acceptance checks or upgrades pending.
+        ❌ = not implemented.
+The marks reflect verified behavior, not a promise of universal support.
+
+===============================================================================
+1. ✅❌ FULL DESKTOP CONTROL
+===============================================================================
+Current Status:
+  Implemented: window selection (UI Automation), UI tree observation, screenshots,
+  mouse move/click, mouse scroll, text typing via send_keys, and allowlisted hotkeys.
+  Isolated native-window tests passed.
+Pending Checks:
+  Representative tasks in multiple real third-party applications, multi-monitor
+  desktop coordinates, observed scroll outcome validation, and visual grounding.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Multi-Monitor Virtual Coordinate Support:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/desktop/interactive.py
+     - Upgrade: Remove 'gui.onScreen(x, y)' check which only validates the primary
+       monitor. Replace with virtual screen bounding box calculation using Windows API
+       (ctypes.windll.user32.GetSystemMetrics for SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+       SM_CXVIRTUALSCREEN, and SM_CYVIRTUALSCREEN).
+     - Support negative coordinates for secondary monitors positioned left/above.
+  B. Per-Monitor High-DPI Coordinate Normalization:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/desktop/interactive.py
+     - Upgrade: Add DPI awareness (SetProcessDpiAwarenessContext -4 / Per-Monitor V2)
+       so target UI element rectangles accurately map to physical clicks on 125%/150% scaled displays.
+  C. Observable Scroll Verification:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/desktop/interactive.py
+     - Upgrade: In 'desktop_scroll', capture pre-scroll child control bounding boxes
+       and compare them post-scroll to programmatically verify that viewport content moved.
+  D. Real Application Acceptance Suite:
+     - Target File: VIRGO AI1/Frontend/desktop_control_smoke.py
+     - Upgrade: Add end-to-end automated smoke cases across 4 real apps:
+       Notepad (type/save), Windows Explorer (folder navigation), Calculator (button clicks),
+       and VS Code (command palette invocation).
+
+===============================================================================
+2. ✅✅ LOCAL FILE OPERATIONS
+===============================================================================
+Current Status:
+  Implemented and verified: file/folder listing, UTF-8 text read/create/edit,
+  binary-safe copy/move, recursive folder operations, and recoverable Windows
+  Recycle Bin delete/restore (via IFileOperation with permanent-delete rejection).
+  Permanent deletion is strictly blocked.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Large File Streaming (>16 MB):
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/tools/file_actions.py
+     - Upgrade: Introduce chunked streaming reader/writer ('file_read_stream',
+       'file_write_stream') to support reading large log files and datasets without
+       loading entire payloads into memory.
+  B. Unified Diff Output on Edit:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/tools/file_actions.py
+     - Upgrade: In 'file_edit', calculate and return standard unified diffs in the
+       result JSON payload to give the model and operator verifiable edit receipts.
+  C. Pre-flight Windows Permissions and ACL Validation:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/tools/file_actions.py
+     - Upgrade: Validate file read-only attributes and directory write permissions
+       before attempting atomic temp file replacement, returning clear permission errors.
+
+===============================================================================
+3. ✅❌ TERMINAL COMMANDS AND SOFTWARE INSTALLATION
+===============================================================================
+Current Status:
+  Implemented: working directory isolation, stdout/stderr capture, exit codes,
+  configurable timeouts, asynchronous background job polling ('terminal_status')
+  and cancellation ('terminal_cancel'); exact winget package ID validation and
+  administrator elevation requirement detection.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Explicit Administrator Elevation Handoff:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/tools/terminal.py
+     - Upgrade: When 'administrator_required' is detected, do not fail silently.
+       Generate an explicit elevation prompt for the desktop UI offering the user
+       a one-click or spoken approval to execute the command via elevated PowerShell
+       (Start-Process -Verb RunAs).
+  B. Persistent Installation Receipts:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/tools/terminal.py
+     - Upgrade: Persist install receipts to 'VIRGO AI1/Database/receipts/' containing
+       timestamp, exact package ID, installer hash, return code, and stdout log.
+  C. In-Process Environment Variable Sync:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/tools/terminal.py
+     - Upgrade: After successful winget installs, broadcast WM_SETTINGCHANGE and
+       refresh the local process environment PATH from the Windows registry so newly
+       installed CLI utilities are immediately accessible without restarting Virgo.
+  D. Real Winget Acceptance Test:
+     - Target File: VIRGO AI1/Backend/tests/test_terminal_winget_live.py
+     - Upgrade: Create an automated acceptance test that installs and verifies a
+       benign CLI utility (e.g. 7zip.7zip or Git.Git) and tests exit code reporting.
+
+===============================================================================
+4. ✅❌ COMPLETE CODING WORKFLOW
+===============================================================================
+Current Status:
+  Implemented: repository inspection, bounded single/multi-file edits, diffs,
+  Python syntax/test validation with one automated repair retry and rollback.
+  Netlify draft ZIP deployment with authorization gates implemented (API tested with mock).
+Pending Checks:
+  Live Netlify draft deploy with valid credentials; multi-language build workflows.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Multi-Language Build & Test Execution:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/agents/coding.py
+     - Upgrade: Expand validation runners beyond pytest to support Node.js (package.json:
+       'npm test', 'npm run build', 'npx tsc --noEmit') and Rust (Cargo.toml:
+       'cargo test', 'cargo check').
+  B. Multi-Turn Error Repair Loop:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/agents/coding.py
+     - Upgrade: Increase repair attempts from 1 to 3, passing structured compiler/linter
+       diagnostics back to the planner on each iteration before final rollback.
+  C. Live Netlify Draft Deploy Verification:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/agents/deployment.py
+     - Upgrade: Test and verify actual deployment with live NETLIFY_AUTH_TOKEN and
+       NETLIFY_SITE_ID, asserting a live draft preview URL (deploy_ssl_url).
+
+===============================================================================
+5. ✅✅ EXISTING BROWSER WINDOW/SESSION CONTROL
+===============================================================================
+Current Status:
+  Implemented: Playwright CDP attachment to Chromium browsers (Edge, Chrome, Brave)
+  started with local debugging port (9222); tab enumeration, selection, DOM reading,
+  clicking, form filling, and navigation. Foreground accessibility attachment for
+  ordinary browser windows supported.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Disposable Browser Auto-Spawner:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/browser/interactive.py
+     - Upgrade: Add helper 'browser_launch_debug' to automatically launch Edge or Chrome
+       with '--remote-debugging-port=9222' and an isolated user data directory if no
+       debuggable browser is currently running.
+  B. Shadow-DOM and Dynamic Canvas Traversal:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/browser/interactive.py
+     - Upgrade: Enhance DOM extraction script to pierce open Shadow DOM roots and
+       capture deep accessibility trees in modern Web Components.
+  C. Visual Tab Observation:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/browser/interactive.py
+     - Upgrade: Add 'browser_screenshot' tool to allow vision-capable models to
+       visually ground spatial elements that lack explicit accessibility labels.
+
+===============================================================================
+6. ✅✅ LOGIN AND HUMAN-VERIFICATION HANDOFF
+===============================================================================
+Current Status:
+  Implemented: automated detection of visible password/OTP fields, CAPTCHA iframes,
+  and challenge text across DOM and Windows accessibility; pauses automation, omits
+  sensitive values from logs, and resumes upon user confirmation.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Modern Anti-Bot Challenge Signature Expansion:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/browser/interactive.py
+     - Upgrade: Expand challenge detection regex and selectors to detect:
+       * Cloudflare Turnstile (challenges.cloudflare.com, cf-turnstile)
+       * Arkose Labs / FunCaptcha (arkoselabs.com, client-api.arkoselabs.com)
+       * GeeTest v4 captcha containers
+       * Google reCAPTCHA v3 invisible badge containers
+  B. Bi-directional Resume Verification:
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/browser/interactive.py
+     - Upgrade: When user issues 'browser_resume', perform a 3-second post-verification
+       polling check to confirm the challenge frame has completely vanished before
+       resuming automated keystrokes/clicks.
+
+===============================================================================
+7. ✅❌ SLM TRAINING / SELF-IMPROVEMENT
+===============================================================================
+Current Status:
+  Implemented: action candidate logging, strict human review gate, train/held-out
+  dataset preparation, character n-gram intent classifier training, baseline gating,
+  and reversible activation/rollback.
+Pending Checks:
+  Real approved labeled data, measured real-task improvement, and generative Virgo SLM.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Real Reviewed Dataset Collection:
+     - Target File: VIRGO AI1/Database/learning/action_candidates.jsonl
+     - Upgrade: Collect and review at least 25 real operator interactions (minimum 16 train
+       and 8 held-out) across all allowlisted actions without secrets.
+  B. Neural Intent Classifier (ONNX / Lightweight Embeddings):
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/learning/action_training.py
+     - Upgrade: Replace character 3-gram Naive Bayes with a small quantized ONNX
+       transformer or fast embedding classifier (e.g. MiniLM or fastText) for superior
+       paraphrase and semantic generalization.
+  C. Generative Virgo SLM Model Pipeline:
+     - Target File: VIRGO AI1/Backend/virgo/providers/llm/virgo_slm_provider.py
+     - Upgrade: Integrate runtime loading for 'data/models/virgo-slm' using llama.cpp
+       or ONNX Runtime GenAI to provide a verified 100M-500M local generative SLM.
+
+===============================================================================
+8. ✅❌ OFFLINE VOICE ASSISTANT
+===============================================================================
+Current Status:
+  Implemented: local faster-whisper base (int8), Gemini API inference,
+  and Windows Speech SAPI5 TTS. Model, mic, speaker, and voice selections wired.
+  STT->LLM->TTS pipeline passed in isolated non-loopback Python test.
+Pending Checks:
+  Physical network disconnection test and real spoken hardware turn.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. GPU CUDA & DirectML Acceleration:
+     - Target File: VIRGO AI1/Backend/virgo/providers/stt/faster_whisper_provider.py
+     - Upgrade: Auto-detect NVIDIA CUDA or Windows DirectML; switch faster-whisper
+       from CPU int8 to 'cuda' or 'float16' for sub-300ms transcription latency.
+  B. Modern Neural Local TTS Integration:
+     - Target File: VIRGO AI1/Backend/virgo/providers/tts/
+     - Upgrade: Add Piper TTS or Kokoro ONNX local neural voice provider to replace
+       robotic Windows SAPI5 voices with high-quality, natural offline speech.
+  C. Dedicated Disconnected Network Test:
+     - Target File: VIRGO AI1/Frontend/offline_voice_smoke.py
+     - Upgrade: Add network isolation assertion verifying zero DNS/socket calls to
+       external endpoints during complete voice turn.
+
+===============================================================================
+9. ✅❌ PHYSICAL AUDIO AND ECHO VALIDATION
+===============================================================================
+Current Status:
+  Implemented: real mic capture (30s stability, zero drops), mute/reconnect,
+  interruption handling, and speaker output detection via Stereo Mix. Half-duplex
+  microphone gating prevents self-triggered turns during playback.
+Pending Checks:
+  Audible room confirmation, real spoken multi-turn test, and true Acoustic Echo
+  Cancellation (AEC).
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Full-Duplex Acoustic Echo Cancellation (WebRTC AEC):
+     - Target File: VIRGO AI1/Backend/virgo/capabilities/voice/capture.py & hands_free.py
+     - Upgrade: Implement true full-duplex AEC using pywebrtcvad / webrtc-audio-processing.
+       Feed speaker output reference audio into the echo canceler so the user can speak
+       and barge in naturally while Virgo is talking without muting the mic.
+  B. Dynamic Adaptive Noise Suppression & VAD Tuning:
+     - Target File: VIRGO AI1/Frontend/apps/desktop/hands_free.py
+     - Upgrade: Replace fixed 30ms polling threshold with continuous spectral noise
+       floor tracking and dynamic speech onset/offset endpointing.
+  C. Supervised Spoken Multi-Turn Acceptance Test:
+     - Target File: VIRGO AI1/Frontend/physical_audio_test.py
+     - Upgrade: Add an interactive hardware acceptance test with unmuted external
+       speakers that validates 5 consecutive spoken turns without self-triggering.
+
+===============================================================================
+10. ✅❌ LAUNCHER AND FINAL INTEGRATION
+===============================================================================
+Current Status:
+  Root Launch-VIRGO.ps1 validates Python 3.14 x64 and starts Frontend/launch.py.
+  89 backend automated tests pass. Smoke test failed on 4 Nov due to Gemini API
+  quota exhaustion.
+
+UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
+  A. Automated Dependency Bootstrapping:
+     - Target File: Launch-VIRGO.ps1
+     - Upgrade: If '.venv' does not exist, automatically invoke 'py -3.14 -m venv .venv',
+       upgrade pip, and install 'VIRGO AI1/Backend/requirements.txt' with progress reporting.
+  B. Command-Line Argument Flags:
+     - Target File: Launch-VIRGO.ps1 & VIRGO AI1/Frontend/launch.py
+     - Upgrade: Support arguments:
+       '-Mode Offline' / '-Mode Online'
+       '-Debug'
+       '-SkipHardwareCheck'
+  C. Desktop Controller Modularization:
+     - Target File: VIRGO AI1/Frontend/apps/desktop/controller.py
+     - Upgrade: Refactor the monolithic 118 KB DesktopApplicationController into:
+       * VoicePipelineController (handles audio devices, VAD, Gemini Live vs Offline)
+       * ConversationController (handles history, prompt building, SQLite persistence)
+       * ToolExecutionController (handles asynchronous tool dispatch on worker threads)
+     This prevents Qt UI thread blocking and eliminates GUI lag.
+  D. Stale Lock Recovery:
+     - Target File: VIRGO AI1/Frontend/apps/desktop/bootstrap.py
+     - Upgrade: In desktop.lock check, verify whether the locking PID is actively running.
+       If the PID is dead (after an unexpected OS crash), clean the stale lock automatically.
+  E. Decoupled CI/Test Reporting:
+     - Target File: VIRGO AI1/Frontend/smoke_test.py
+     - Upgrade: Separate cloud API quota errors from local offline test suites.
+       Ensure local UI, STT, and tool tests produce green PASS reports independently
+       of external Gemini quota status.
+
+===============================================================================
+DELIVERY & ROADMAP SUMMARY
+===============================================================================
+Priority 1 Upgrades:
+  1. Multi-monitor virtual coordinates & high-DPI in desktop control (Point 1).
+  2. Full-duplex Acoustic Echo Cancellation in voice pipeline (Point 9).
+  3. Controller decoupling to optimize UI performance (Point 10).
+  4. Real winget installation receipt & UAC elevation handoff (Point 3).
+
+Priority 2 Upgrades:
+  5. Multi-language coding workflow (JS/Rust) and live Netlify draft deploy (Point 4).
+  6. Neural local TTS (Piper/Kokoro) for natural offline voice (Point 8).
+  7. Disposable browser spawner with remote debugging (Point 5).
+  8. Neural action classifier & real dataset review (Point 7).
+
+===============================================================================
+PROGRESS UPDATE: 9 NOVEMBER 2026
+===============================================================================
+Point 1 desktop control: virtual-coordinate and per-monitor DPI support implemented.
+Negative-coordinate unit test, 125% DPI physical click, scroll movement smoke, and
+Notepad/Explorer/Calculator/VS Code acceptance passed. A physical second-monitor
+test remains unverified because this computer has only one active monitor.
+
+Point 3 terminal/install: elevation approval dialog and UAC handoff implemented;
+install receipts with package ID, timestamp, exit code, output log, selected WinGet
+manifest installer SHA256, and WinGet executable SHA256 implemented. Registry PATH
+refresh and WM_SETTINGCHANGE broadcast implemented. Live WinGet install of
+jqlang.jq passed; administrator UAC approval branch is unit-tested but has not
+been exercised with a real elevation prompt.
+
+Point 4 coding workflow: Node npm test/build, TypeScript no-emit check, and Rust
+cargo test/check validation paths implemented with fixed commands and bounded
+execution. Three repair retries now receive structured validation diagnostics;
+failed attempts roll back. Node test/build and retry/rollback acceptance passed.
+Netlify draft deployment now uses an explicit draft file-digest request and
+requires a ready HTTPS preview URL. Live Netlify acceptance remains unverified
+until the Netlify app is reconnected or site ID/token are configured locally.
+
+Point 7 SLM/learning: pinned quantized MiniLM ONNX embedder and pinned
+SmolLM2-135M-Instruct local generative artifact downloaded. Offline embedding,
+generation, and streaming acceptance passed. Action training now uses neural
+embedding centroids, requires 25 approved interactions (16 train, 8 held-out)
+with all eight actions represented, and compares held-out accuracy to both
+majority and legacy trigram baselines before activation. App lookup actions
+now create review candidates. The generative weights are upstream pretrained
+weights, not Virgo-trained weights. Real action-model improvement/activation
+remains unverified: only six legacy candidates were found, with no approved
+25-example dataset.

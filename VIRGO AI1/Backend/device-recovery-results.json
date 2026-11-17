@@ -1,0 +1,23 @@
+{
+  "saved_devices": [
+    9,
+    3
+  ],
+  "negotiated_formats": [
+    {
+      "device": 1,
+      "name": "Microphone Array (2- Intel\u00ae Sma",
+      "rate": 16000,
+      "channels": 1
+    },
+    {
+      "device": 3,
+      "name": "Speakers (2- Realtek(R) Audio)",
+      "rate": 24000,
+      "channels": 1
+    }
+  ],
+  "reply_received": true,
+  "stopped": true,
+  "errors": []
+}

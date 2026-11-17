@@ -1,0 +1,67 @@
+VIRGO - WINDOWS POWERSHELL COMMANDS
+Updated: 4 November 2026
+
+Requirements: Windows x64, Python 3.14 x64, PowerShell, and internet for the
+first dependency/model download. The native virgo/_rust_core.cp314-win_amd64.pyd
+in this package requires Python 3.14 x64. The ZIP contains no Python runtime,
+virtual environment or Backend/.env secrets file.
+
+Run each command in PowerShell from the extracted package root (the folder
+containing Launch-VIRGO.ps1 and this Command.txt). If extracted elsewhere,
+replace the example path in the first command.
+
+1. Go to the package root and confirm Python:
+   Set-Location -LiteralPath 'D:\VIRGO_FULL_SOURCE_PACKAGE'
+   py -3.14 -c "import sys,struct; print(sys.version); print(struct.calcsize('P')*8)"
+
+2. Create a fresh local Python environment and install dependencies:
+   py -3.14 -m venv .venv
+   & .\.venv\Scripts\python.exe -m pip install --upgrade pip
+   & .\.venv\Scripts\python.exe -m pip install -r '.\VIRGO AI1\Backend\requirements.txt'
+
+3. Install test tooling if you want to run tests:
+   & .\.venv\Scripts\python.exe -m pip install pytest
+
+4. Prepare local speech recognition once while internet is available:
+   & .\.venv\Scripts\python.exe -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')"
+
+5. Configure Gemini:
+   Copy-Item -LiteralPath '.\VIRGO AI1\Backend\.env.example' -Destination '.\VIRGO AI1\Backend\.env'
+   Edit Backend\.env locally and set GEMINI_API_KEY. Do not share or commit this file.
+
+6. Launch the desktop app from the package root:
+   & .\Launch-VIRGO.ps1
+   The app starts in Gemini Live voice mode. Settings lets you select Standard/Gemini Live voice, microphone, speaker and Windows voice.
+
+7. Run the full backend automated tests from the package root:
+   $env:PYTHONPATH = "$PWD\VIRGO AI1;$PWD\VIRGO AI1\Backend;$PWD\VIRGO AI1\Frontend"
+   & .\.venv\Scripts\python.exe -m pytest -q '.\VIRGO AI1\Backend\tests'
+
+8. Run the required live Gemini and Qt smoke test (requires a working key and
+   available Gemini quota):
+   Set-Location -LiteralPath '.\VIRGO AI1\Frontend'
+   & ..\..\.venv\Scripts\python.exe smoke_test.py
+   The final JSON result is written to ..\Backend\live-test-results.json.
+
+10. Optional physical audio diagnostics, with microphone and speakers available:
+    & ..\..\.venv\Scripts\python.exe physical_audio_test.py
+    & ..\..\.venv\Scripts\python.exe physical_mute_test.py
+    & ..\..\.venv\Scripts\python.exe physical_echo_gate_test.py
+    & ..\..\.venv\Scripts\python.exe speaker_loopback_test.py
+    & ..\..\.venv\Scripts\python.exe physical_audio_stability.py
+    These tests do not prove audible room output or acoustic AEC by themselves.
+
+11. Review the action-learning workflow if you have approved labeled examples:
+    Set-Location -LiteralPath '..\Backend'
+    & ..\..\.venv\Scripts\python.exe -m virgo.capabilities.learning.action_training list --data-root ..\Database\learning
+    Read ..\Frontend\README.md for review/train/activate/rollback commands. Do not
+    activate a model without a genuine held-out improvement report.
+
+Troubleshooting:
+- If 'py -3.14' is unavailable, install Python 3.14 x64 and retry. If a
+  compatible 'python' command already exists, use it in the environment steps.
+- If chat says Gemini is unavailable, set GEMINI_API_KEY and check internet access.
+- If local speech recognition says the model is unavailable, repeat the faster-whisper
+  download command while online, then restart Virgo.
+- If the live smoke reports Gemini quota reached, the automated tests remain valid;
+  retry the live smoke after quota is available. Do not mark it passed meanwhile.

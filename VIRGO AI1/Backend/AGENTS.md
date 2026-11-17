@@ -1,0 +1,1 @@
+For changes to VIRGO AI1, run relevant automated tests and Frontend/smoke_test.py before reporting completion. The smoke test calls live Gemini and sends a message through the real Qt UI. Keep credentials in Backend/.env; never print or commit the file. Clearly distinguish successful live tests from simulated tests and untested audio hardware.

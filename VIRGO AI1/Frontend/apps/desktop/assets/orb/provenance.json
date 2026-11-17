@@ -1,0 +1,23 @@
+{
+  "source": "Sphere for AI Agent \u2014 Default, Searching, and Thinking Modes by AmazingUI on Dribbble - Brave 2026-11-01 17-49-16.mp4",
+  "author": "AmazingUI (user-supplied Dribbble screen recording)",
+  "mapping": "Searching reference used for listening as requested; thinking reference for inference; normal for idle/speaking.",
+  "processing": "Crop browser chrome, remove audio, scale 512, forward/reverse seamless endpoint loops at 24 fps",
+  "segments": {
+    "normal": [
+      3,
+      3,
+      "690:690:606:239"
+    ],
+    "thinking": [
+      61,
+      1.5,
+      "600:600:650:370"
+    ],
+    "listening": [
+      69,
+      1.5,
+      "548:548:676:452"
+    ]
+  }
+}

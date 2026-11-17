@@ -1,0 +1,7 @@
+{
+  "gemini_live_generation": false,
+  "ui_chat": false,
+  "voice_end": false,
+  "sqlite_created": false,
+  "live_api_error": "ProviderUnavailableError: Gemini quota reached; retry later."
+}

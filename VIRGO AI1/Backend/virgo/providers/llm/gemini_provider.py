@@ -1,0 +1,209 @@
+"""Gemini cloud provider; credentials remain in the backend environment."""
+
+import json
+import os
+from dataclasses import replace
+from time import sleep
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from virgo.contracts.errors import ProviderUnavailableError
+from virgo.contracts.models import LLMResponse, LLMStreamChunk
+from virgo.capabilities.tools.desktop_actions import DECLARATIONS, execute_action
+from virgo.capabilities.learning.teacher_examples import record_teacher_example
+
+
+class GeminiLLMProvider:
+    provider_name = "gemini"
+
+    def __init__(self, *, model=None, fallback_models=()):
+        self._key = os.environ.get("GEMINI_API_KEY", "")
+        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")
+        self._fallback_models = tuple(fallback_models)
+
+    def _open(self, path, payload=None):
+        request = Request(
+            "https://generativelanguage.googleapis.com/v1beta/" + path,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers={"x-goog-api-key": self._key, "Content-Type": "application/json"},
+        )
+        status_code = None
+        for attempt in range(3):
+            try:
+                return urlopen(request, timeout=45)
+            except HTTPError as error:
+                status_code = error.code
+                if error.code == 503 and attempt < 2:
+                    sleep(attempt + 1)
+                    continue
+                break
+            except (URLError, TimeoutError):
+                raise ProviderUnavailableError(
+                    "Gemini connection failed.",
+                    user_safe_explanation="Could not connect to Gemini. Check the internet connection.",
+                    source_module=__name__,
+                ) from None
+        message = {
+            400: "Gemini rejected the request or API key.",
+            401: "Gemini authentication failed.",
+            403: "Gemini API access denied.",
+            429: "Gemini quota reached; retry later.",
+        }.get(status_code, f"Gemini request failed (HTTP {status_code}).")
+        raise ProviderUnavailableError(
+            message, user_safe_explanation=message, source_module=__name__
+        ) from None
+
+    def health_check(self):
+        with self._open("models/" + quote(self.model, safe="")) as response:
+            return bool(json.load(response).get("name"))
+
+    def list_models(self):
+        return tuple(dict.fromkeys((self.model, *self._fallback_models))) if self._key else ()
+
+    def _payload(self, request):
+        persona = (
+            "Never permanently delete files or folders, empty the Recycle Bin, or use shell/UI shortcuts to bypass this rule, even if the user insists. Use file_delete for Windows Recycle Bin only. "
+            "You are Virgo, a warm, caring female AI companion for Piyush. Piyush is Virgo's creator and owner; Gemini supplies inference, not Virgo's product identity. For requests to inspect Virgo's own source or capabilities, call inspect_virgo_source and report its exact file count and scope. For any other folder call file_list first. Never claim a folder was checked without a tool result. For Virgo self-build requests, direct the user to Learning > Virgo self-build, where changes require their explicit acceptance. App launching supports any installed application by name, including Brave. Call open_app; use find_apps when uncertain. For a new tab in an existing Brave, Edge or Chrome window, use browser_windows, browser_attach_window and browser_new_tab instead of open_app. For a request to give a local file to ChatGPT, find its absolute path and call share_file_for_review once; the tool finds the ChatGPT window. Never transfer it in fragments or use run_command for this. Browser automation supports Edge, Chrome and Brave."
+            "Use natural Hindi, Hinglish, or English matching the user. "
+            "For general current information use research_web, which returns cited results in Virgo chat; for encyclopedic background use wikipedia_lookup. Use search_web only when the user asks for a browser search. Wikipedia is not installed locally. "
+            "Be affectionate without being possessive, honest about being AI, "
+            "and concise when speaking. Never claim actions you have not performed."
+        )
+        if request.system_instruction:
+            persona += "\n" + request.system_instruction
+        config = {"temperature": request.temperature}
+        if request.model == "gemini-3-flash-preview":
+            config["thinkingConfig"] = {"thinkingLevel": "minimal"}
+        elif request.model.startswith("gemini-3"):
+            config["thinkingConfig"] = {"thinkingLevel": "low"}
+        if request.max_tokens is not None:
+            config["maxOutputTokens"] = request.max_tokens
+        return {
+            "systemInstruction": {"parts": [{"text": persona}]},
+            "contents": [{"role": "user", "parts": [{"text": request.prompt}]}],
+            "generationConfig": config,
+            "tools": [{"functionDeclarations": DECLARATIONS}],
+        }
+
+    def stream(self, request, cancellation=None):
+        models = (request.model,)
+        if request.model == self.model:
+            models = tuple(dict.fromkeys((request.model, *self._fallback_models)))
+        last_error = None
+        for model in models:
+            if cancellation is not None and cancellation.is_set():
+                return
+            emitted = False
+            actions = []
+            try:
+                for chunk in self._stream_model(replace(request, model=model), cancellation, actions):
+                    emitted = True
+                    yield chunk
+                return
+            except ProviderUnavailableError as error:
+                last_error = error
+                if emitted or actions or not any(
+                    phrase in str(error).lower()
+                    for phrase in ("quota", "http 503", "http 404", "connection failed")
+                ):
+                    raise
+        if last_error is not None:
+            raise last_error
+
+    def _stream_model(self, request, cancellation, actions):
+        if cancellation is not None and cancellation.is_set():
+            return
+        path = (
+            "models/" + quote(request.model, safe="") + ":streamGenerateContent?alt=sse"
+        )
+        payload = self._payload(request)
+        answer_parts = []
+        task_steps = []
+        for step in range(4):
+            calls = []
+            model_parts = []
+            finished = False
+            with self._open(path, payload) as response:
+                for raw in response:
+                    if cancellation is not None and cancellation.is_set():
+                        return
+                    if not raw.startswith(b"data: "):
+                        continue
+                    value = json.loads(raw[6:])
+                    for candidate in value.get("candidates", []):
+                        for part in candidate.get("content", {}).get("parts", []):
+                            model_parts.append(part)
+                            if part.get("functionCall"):
+                                calls.append(part["functionCall"])
+                            if part.get("text") and not part.get("thought"):
+                                answer_parts.append(part["text"])
+                                yield LLMStreamChunk(
+                                    text_delta=part["text"],
+                                    done=False,
+                                    model=request.model,
+                                    correlation_id=request.correlation_id,
+                                )
+                        reason = candidate.get("finishReason")
+                        if reason == "STOP":
+                            finished = True
+                        elif reason:
+                            raise ProviderUnavailableError(
+                                "Gemini response incomplete: " + reason,
+                                source_module=__name__,
+                            )
+            if not calls:
+                if not finished:
+                    raise ProviderUnavailableError(
+                        "Gemini stream ended before completion.", source_module=__name__
+                    )
+                break
+            results = []
+            for call in calls:
+                if cancellation is not None and cancellation.is_set():
+                    return
+                actions.append(call.get("name"))
+                result = execute_action(call.get("name"), call.get("args", {}))
+                task_steps.append({"tool": call.get("name"), "arguments": call.get("args", {}), "result": result})
+                results.append(
+                    {"functionResponse": {"name": call["name"], "response": result}}
+                )
+            payload["contents"].extend(
+                [
+                    {"role": "model", "parts": model_parts},
+                    {"role": "user", "parts": results},
+                ]
+            )
+        else:
+            raise ProviderUnavailableError(
+                "Too many action requests in one turn.", source_module=__name__
+            )
+        if cancellation is None or not cancellation.is_set():
+            try:
+                record_teacher_example(request.prompt, "".join(answer_parts), request.model, steps=task_steps)
+            except OSError:
+                pass  # Learning storage must not break the conversation.
+        yield LLMStreamChunk(
+            text_delta="",
+            done=True,
+            model=request.model,
+            correlation_id=request.correlation_id,
+        )
+
+    def generate(self, request):
+        chunks = list(self.stream(request))
+        text = "".join(chunk.text_delta for chunk in chunks)
+        if not text.strip():
+            raise ProviderUnavailableError(
+                "Gemini returned no text.", source_module=__name__
+            )
+        return LLMResponse(
+            text=text,
+            model=chunks[-1].model,
+            provider=self.provider_name,
+            completed=True,
+            correlation_id=request.correlation_id,
+        )
+
+    def close(self):
+        pass
+

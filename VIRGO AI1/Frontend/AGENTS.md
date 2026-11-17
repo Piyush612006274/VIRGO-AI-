@@ -1,0 +1,1 @@
+For changes to VIRGO AI1, run the relevant automated tests and Frontend/smoke_test.py before reporting completion. The smoke test calls the live Gemini API using Backend/.env and sends a real message through the Qt UI. Report separately any microphone/speaker hardware or visible animation checks that were not performed. Never print or commit Backend/.env.

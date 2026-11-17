@@ -1,0 +1,9 @@
+{
+  "connected": true,
+  "audio_bytes": 144002,
+  "transcript": "Aap Windows 11 operating system use kar rahe hain.",
+  "tool_executed": true,
+  "turn_complete": true,
+  "input_transcript": "What operating system am I using? Please check my system status.",
+  "first_audio_after_input_seconds": 0.82
+}

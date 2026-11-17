@@ -1,0 +1,9 @@
+{
+  "connected": true,
+  "audio_bytes": 585120,
+  "transcript": "Maine voice demo folder create karke usme note.txt banaya tha, jisme hello ki jagah namaste edit kiya. Us file ko copy aur move karne ke baad,Maine poora folder Windows Recycle Bin mein delete kar diya hai.",
+  "tool_executed": true,
+  "turn_complete": true,
+  "input_transcript": "Create a folder named voice demo in the test workspace. Create a file called note.text inside it containing hello Virgo. Read it. Replace hello with namaste. Copy it to copy.text. Move the copy to move.text. Then delete the entire voice demo folder into the Windows recycle bin. Never permanently delete anything.",
+  "first_audio_after_input_seconds": 4.86
+}

@@ -1,0 +1,12 @@
+{
+  "tool": "open_app",
+  "args": {
+    "app": "Brave"
+  },
+  "result": {
+    "ok": true,
+    "app": "brave",
+    "pid": 6232,
+    "message": "Launch request sent for brave. Window readiness is not yet verified."
+  }
+}
