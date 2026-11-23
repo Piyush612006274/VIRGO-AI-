@@ -1,0 +1,2 @@
+{"candidate_id": "7d24f708f2564e6da89e794501b87d09", "instruction": "", "timestamp": "2026-11-18T19:41:31.322058+00:00", "action": "open_app", "arguments": {}, "success": true, "review_status": "candidate", "training_status": "not_trained"}
+{"candidate_id": "990977bf5363400498a3cd9b8c1feb8b", "instruction": "", "timestamp": "2026-11-18T19:41:31.346791+00:00", "action": "open_app", "arguments": {}, "success": false, "review_status": "candidate", "training_status": "not_trained"}

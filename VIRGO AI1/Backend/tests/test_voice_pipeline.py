@@ -14,6 +14,21 @@ def test_audio_buffer_preserves_partial_frames():
     assert buffer.read(3) == b"\0\0\0"
 
 
+def test_audio_buffer_marks_playback_active_until_echo_tail_passes(monkeypatch):
+    import virgo.providers.llm.live_voice as live_voice
+
+    clock = [10.0]
+    monkeypatch.setattr(live_voice, "monotonic", lambda: clock[0])
+    buffer = AudioBuffer()
+    assert not buffer.playback_active()
+    buffer.put(b"\x01\x00")
+    assert buffer.playback_active()
+    assert buffer.read(2) == b"\x01\x00"
+    assert buffer.playback_active()
+    clock[0] += 0.41
+    assert not buffer.playback_active()
+
+
 def test_audio_backlog_keeps_recent_audio_without_killing_live_session():
     buffer = AudioBuffer()
     buffer.put(b"a" * buffer.MAX_BYTES)
@@ -60,7 +75,11 @@ def test_live_controls_do_not_start_local_recognition(app, tmp_path, monkeypatch
     monkeypatch.setattr(controller.live_voice, "stop", Mock())
     try:
         controller._live_enabled = True
+        controller._ensure_active_session()
+        existing_session = controller._active_session_id
         controller._begin_voice_conversation()
+        assert controller._active_session_id == existing_session
+        assert len(controller.repository.list_sessions()) == 1
         assert controller._voice_mode_enabled
         assert not controller.hands_free.running
         controller._toggle_microphone(False)

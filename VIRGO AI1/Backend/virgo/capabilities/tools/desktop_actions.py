@@ -4,10 +4,22 @@ import os
 from virgo.capabilities.desktop.interactive import DECLARATIONS as DESKTOP_DECLARATIONS
 from virgo.capabilities.tools.file_actions import DECLARATIONS as FILE_DECLARATIONS
 from virgo.capabilities.tools.installed_apps import launch_app, find_apps
+from virgo.capabilities.tools.task_actions import DECLARATIONS as TASK_DECLARATIONS
+from virgo.capabilities.tools.project_actions import DECLARATIONS as PROJECT_DECLARATIONS
+from virgo.capabilities.tools.profile_actions import DECLARATIONS as PROFILE_DECLARATIONS
 from virgo.capabilities.tools.terminal import DECLARATIONS as TERMINAL_DECLARATIONS
 
 
 def execute_action(name, arguments, instruction=""):
+    if isinstance(name, str) and name.startswith("profile_"):
+        from virgo.capabilities.tools.profile_actions import perform
+        return perform(name, arguments)
+    if isinstance(name, str) and name.startswith("project_"):
+        from virgo.capabilities.tools.project_actions import perform
+        return perform(name, arguments)
+    if isinstance(name, str) and name.startswith("task_"):
+        from virgo.capabilities.tools.task_actions import perform
+        return perform(name, arguments)
     if name in {"research_web", "wikipedia_lookup"}:
         from virgo.capabilities.tools.knowledge_lookup import search_web_in_chat, wikipedia_lookup
         if name == "research_web":
@@ -36,6 +48,11 @@ def execute_action(name, arguments, instruction=""):
         "browser_read",
         "browser_click",
         "browser_fill",
+        "browser_upload",
+        "browser_scroll",
+        "browser_wait",
+        "browser_press",
+        "browser_vision",
         "browser_back",
         "browser_attach",
         "browser_detach",
@@ -253,9 +270,12 @@ DECLARATIONS = [
 DECLARATIONS.extend(DESKTOP_DECLARATIONS)
 DECLARATIONS.extend(FILE_DECLARATIONS)
 DECLARATIONS.extend(TERMINAL_DECLARATIONS)
+DECLARATIONS.extend(TASK_DECLARATIONS)
+DECLARATIONS.extend(PROJECT_DECLARATIONS)
+DECLARATIONS.extend(PROFILE_DECLARATIONS)
 
 for _name, _description, _properties, _required in [
-    ("browser_resume", "After the user completes login, OTP or CAPTCHA directly in the browser, verify whether the handoff is finished and resume actions.", {}, []),
+    ("browser_resume", "After login, OTP or CAPTCHA is completed, verify whether the handoff is finished and resume actions.", {}, []),
     ("browser_windows", "List visible windows to find an ordinary Edge, Chrome or Brave window.", {}, []),
     ("browser_attach_window", "Select an existing browser window without a debugging port using Windows accessibility. Content may be incomplete.", {"window_id": {"type": "INTEGER"}}, ["window_id"]),
     ("browser_attach", "Attach to an existing Chromium browser exposed on a local Chrome DevTools port. Requires the user to start the browser with remote debugging enabled.", {"port": {"type": "INTEGER"}}, ["port"]),
@@ -271,20 +291,31 @@ for _name, _description, _properties, _required in [
     ),
     (
         "browser_click",
-        "Click an exact visible link/button in the current browser. Read first to find its label; use follow-up conversation context.",
+        "Click an exact visible link/button in the current browser. Read first to find its label; if that label repeats, pass its zero-based index after matching the intended job or context.",
         {
             "label": {"type": "STRING"},
             "role": {"type": "STRING", "enum": ["link", "button"]},
+            "index": {"type": "INTEGER"},
         },
         ["label"],
     ),
     (
         "browser_fill",
-        "Fill a field by exact accessible label or placeholder; does not submit. User must enter passwords directly.",
+        "Fill a field by exact accessible label or placeholder, including a password or OTP explicitly supplied by the user for this login. Does not submit or return the field value.",
         {"label": {"type": "STRING"}, "text": {"type": "STRING"}},
         ["label", "text"],
     ),
+    (
+        "browser_upload",
+        "Upload a local file on the active page. For a normal browser window, provide the exact visible upload button or link label. For a managed browser, use the file input label or omit it when only one file input exists. Verify the attachment before submitting.",
+        {"path": {"type": "STRING"}, "label": {"type": "STRING"}},
+        ["path"],
+    ),
     ("browser_back", "Go back in the current browser tab.", {}, []),
+    ("browser_scroll", "Scroll the active browser page by the given number of pixels (positive down, negative up), then read it again.", {"pixels": {"type": "INTEGER"}}, ["pixels"]),
+    ("browser_wait", "Wait 1 to 15 seconds for a web page or AI response to update, then read the active tab again.", {"seconds": {"type": "INTEGER"}}, ["seconds"]),
+    ("browser_press", "Press Enter in a text field after filling it. Omit label to press Enter in the currently focused field, useful when a chat input's accessible name changes after typing. Read the page afterward to verify submission.", {"label": {"type": "STRING"}}, []),
+    ("browser_vision", "Inspect a screenshot of the active browser page when text/accessibility controls are incomplete. Returns a visual description, not proof that an action succeeded.", {"question": {"type": "STRING"}}, []),
 ]:
     DECLARATIONS.append(
         {

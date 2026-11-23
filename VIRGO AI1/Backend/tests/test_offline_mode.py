@@ -26,7 +26,8 @@ def test_gemini_live_default_and_mode_switch(app, tmp_path, monkeypatch):
         window.close()
 
 
-def test_desktop_registers_local_slm_for_standard_chat(app, monkeypatch):
+def test_desktop_defaults_to_gemini_even_when_local_slm_is_installed(app, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     models_root = Path(__file__).resolve().parents[2] / "Database"
     if not (models_root / "models" / "virgo-slm" / "manifest.json").is_file():
         return
@@ -35,6 +36,7 @@ def test_desktop_registers_local_slm_for_standard_chat(app, monkeypatch):
         controller_factory=partial(DesktopApplicationController, auto_voice=False),
     )
     try:
-        assert "virgo-slm-smollm2-135m" in window.controller.llm.list_models()
+        assert "virgo-slm-smollm2-135m" not in window.controller.llm.list_models()
+        assert all(model.startswith("gemini-") for model in window.controller.llm.list_models())
     finally:
         window.close()

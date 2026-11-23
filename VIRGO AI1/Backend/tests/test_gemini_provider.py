@@ -50,7 +50,19 @@ def test_quota_failure_does_not_expose_secret(monkeypatch):
     assert "secret-for-test" not in str(error.value)
 
 
+def test_missing_key_fails_explicitly_without_network(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    provider = GeminiLLMProvider()
+    monkeypatch.setattr(
+        "virgo.providers.llm.gemini_provider.urlopen",
+        lambda *args, **kwargs: pytest.fail("Network must not be called"),
+    )
+    with pytest.raises(ProviderUnavailableError, match="GEMINI_API_KEY is missing"):
+        provider.health_check()
+
+
 def test_transient_503_retries_before_success(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     provider = GeminiLLMProvider()
     attempts = []
     monkeypatch.setattr("virgo.providers.llm.gemini_provider.sleep", lambda _: None)

@@ -103,12 +103,12 @@ def _window(handle):
     return matches[0]
 
 
-def _observe(window):
+def _observe(window, limit=150):
     import ctypes
     rect = window.rectangle()
     controls = []
     try:
-        descendants = window.descendants()[:150]
+        descendants = window.descendants()[:limit]
     except Exception:
         descendants = []  # UIA trees can rebuild while a window is navigating.
     for item in descendants:
@@ -207,7 +207,10 @@ def perform(name, args):
                     gui.hotkey(*keys)
                 else:
                     raise ValueError("Unknown desktop action")
-            result = {"ok": True, "observation": _observe(window),
+            max_controls = args.get("max_controls", 150) if name == "desktop_observe" else 150
+            if type(max_controls) is not int or not 50 <= max_controls <= 1000:
+                raise ValueError("max_controls must be between 50 and 1000")
+            result = {"ok": True, "observation": _observe(window, max_controls),
                       "message": "Action returned; inspect observation before claiming task completion."}
             if name == "desktop_scroll":
                 result["scroll_effect"] = effect

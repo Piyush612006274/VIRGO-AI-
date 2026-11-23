@@ -1,0 +1,20 @@
+[
+  {
+    "task_id": "f30634a6c553415ca0b1eb9c60ffbe24",
+    "title": "Build portfolio",
+    "objective": "Create and test site",
+    "status": "complete",
+    "step": "Run build",
+    "blocker": "",
+    "evidence": "Build passed",
+    "verification": {
+      "source": "file_exists",
+      "target": "D:\\VIRGO_FULL_SOURCE_PACKAGE\\_test_tmp\\verification_flow\\test_task_progress_survives_st0\\site.zip",
+      "observed": true,
+      "description": "File exists",
+      "checked_at": "2026-11-18T20:09:34.978013+00:00"
+    },
+    "created_at": "2026-11-18T20:09:34.736416+00:00",
+    "updated_at": "2026-11-18T20:09:35.042880+00:00"
+  }
+]

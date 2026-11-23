@@ -4,7 +4,7 @@ import json
 
 
 class ToolLoopGuard:
-    def __init__(self, *, max_total=20, max_repeat=3):
+    def __init__(self, *, max_total=60, max_repeat=4):
         self.max_total = max_total
         self.max_repeat = max_repeat
         self.reset()

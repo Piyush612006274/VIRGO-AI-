@@ -19,6 +19,9 @@ def test_existing_edge_tab_followups(tmp_path):
         pytest.skip("Edge is not installed")
     (tmp_path / "index.html").write_text(
         '<html><title>First</title><body><label>Name <input aria-label="Name"></label>'
+        '<label>Resume <input type="file" aria-label="Resume"></label>'
+        '<p id="attached"></p><script>document.querySelector("input[type=file]").onchange = '
+        'e => document.querySelector("#attached").textContent = e.target.files[0].name</script>'
         '<a href="/next.html">Next page</a></body></html>', encoding="utf-8"
     )
     (tmp_path / "next.html").write_text(
@@ -58,6 +61,10 @@ def test_existing_edge_tab_followups(tmp_path):
         assert perform("open_website", {"url": url})["title"] == "First"
         assert perform("browser_read", {})["title"] == "First"
         assert perform("browser_fill", {"label": "Name", "text": "Ada"})["ok"]
+        resume = tmp_path / "resume.pdf"
+        resume.write_bytes(b"test file")
+        assert perform("browser_upload", {"label": "Resume", "path": str(resume)})["ok"]
+        assert "resume.pdf" in perform("browser_read", {})["page_text_untrusted"]
         assert perform("browser_click", {"label": "Next page"})["title"] == "Second"
         back = perform("browser_back", {})
         assert back.get("title") == "First", back

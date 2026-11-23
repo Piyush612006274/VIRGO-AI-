@@ -1,0 +1,26 @@
+[
+  {
+    "task_id": "6bbd08c6505c41aa9bce9588a7a6d4a3",
+    "title": "First",
+    "objective": "Do first task",
+    "status": "waiting",
+    "step": "",
+    "blocker": "",
+    "evidence": "",
+    "verification": null,
+    "created_at": "2026-11-18T20:09:35.099513+00:00",
+    "updated_at": "2026-11-18T20:09:35.175690+00:00"
+  },
+  {
+    "task_id": "a551bd31e8e94654b62c228f8b3adeba",
+    "title": "Second",
+    "objective": "Do second task",
+    "status": "stopped",
+    "step": "",
+    "blocker": "",
+    "evidence": "",
+    "verification": null,
+    "created_at": "2026-11-18T20:09:35.175690+00:00",
+    "updated_at": "2026-11-18T20:09:35.236347+00:00"
+  }
+]

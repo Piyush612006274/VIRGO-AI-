@@ -3,5 +3,5 @@
   "ui_chat": false,
   "voice_end": false,
   "sqlite_created": false,
-  "live_api_error": "ProviderUnavailableError: Gemini quota reached; retry later."
+  "live_api_error": "ProviderUnavailableError: Gemini connection failed."
 }

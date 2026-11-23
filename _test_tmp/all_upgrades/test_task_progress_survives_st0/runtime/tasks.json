@@ -1,0 +1,13 @@
+[
+  {
+    "task_id": "8fe54346dc0649c8b3a8ba9d76088101",
+    "title": "Build portfolio",
+    "objective": "Create and test site",
+    "status": "complete",
+    "step": "Run build",
+    "blocker": "",
+    "evidence": "Build passed",
+    "created_at": "2026-11-18T20:05:36.300114+00:00",
+    "updated_at": "2026-11-18T20:05:36.438924+00:00"
+  }
+]

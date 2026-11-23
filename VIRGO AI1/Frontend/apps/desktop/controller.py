@@ -223,10 +223,9 @@ class DesktopApplicationController(QObject):
             )
         )
         if llm is None:
-            gemini = GeminiLLMProvider(fallback_models=("gemini-3.8-flash",))
-            slm = VirgoSLMProvider(settings.data_directory / "models" / "virgo-slm")
-            self._offline_providers = (gemini, slm)
-            self.llm = RoutedLLMProvider(ModelRouter((gemini, slm)))
+            gemini = GeminiLLMProvider()
+            self._offline_providers = (gemini,)
+            self.llm = RoutedLLMProvider(ModelRouter((gemini,)))
         else:
             self.llm = llm
             self._offline_providers = (llm,)
@@ -671,10 +670,7 @@ class DesktopApplicationController(QObject):
             self._inventory = AudioDeviceInventory()
             errors.append("Audio discovery unavailable")
         try:
-            models = self.llm.list_models() if self._live_enabled else tuple(
-                model for provider in self._offline_providers
-                for model in provider.list_models()
-            )
+            models = self.llm.list_models()
         except VirgoError:
             models = ()
             errors.append("Gemini model unavailable")
@@ -892,7 +888,7 @@ class DesktopApplicationController(QObject):
         if self._live_enabled:
             if not self._greeted:
                 self._greeted = True
-                self.create_session()
+                self._ensure_active_session()
                 self._voice_mode_enabled = True
                 self._start_live()
             return
@@ -2953,7 +2949,7 @@ def _conversation_instruction(
     tools: tuple[Any, ...] = (),
 ) -> str:
     sections = [
-        "You are having a natural spoken conversation with Piyush. Be warm and concise; use one or two sentences unless detail is requested. Match the user's Hindi, Hinglish or English. Avoid repeated greetings, bullet lists, role labels and mechanical status narration. Never claim a computer action succeeded without a verified result.",
+        "You are having a natural spoken conversation with Piyush. Be warm and concise; use one or two sentences unless detail is requested. Match the user's Hindi, Hinglish or English. In written replies, use English letters for Hindi words (Roman Hindi), not Devanagari. Avoid repeated greetings, bullet lists, role labels and mechanical status narration. Never claim a computer action succeeded without a verified result.",
         "The current user message is the authoritative current turn; answer it directly.",
         f"Active session: {session_id or 'none'}.",
     ]
