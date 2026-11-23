@@ -4,6 +4,8 @@ from collections import deque
 from functools import partial
 from types import SimpleNamespace
 
+from PySide6.QtTest import QSignalSpy
+
 from test_voice_endpointing import chunk
 
 from apps.desktop.controller import DesktopApplicationController
@@ -21,13 +23,43 @@ def test_orb_modes_follow_runtime_states():
     assert orb_mode("speaking") == "normal"
 
 
+def test_original_orb_motion_assets_decode_for_playback(app):
+    from apps.desktop.widgets.reference_orb import ReferenceOrbWidget
+
+    orb = ReferenceOrbWidget()
+    orb._start_loader()
+    spy = QSignalSpy(orb._loader.loaded)
+    errors = QSignalSpy(orb._loader.failed)
+    try:
+        assert orb._loader.wait(30000), "Timed out while decoding original orb loops"
+        app.processEvents()
+        assert errors.count() == 0, [errors.at(i) for i in range(errors.count())]
+        loops = {spy.at(index)[0]: spy.at(index) for index in range(spy.count())}
+        assert set(loops) == {"normal", "listening", "thinking"}
+        for _mode, (_name, frames, fps) in loops.items():
+            assert frames and fps > 0
+            assert frames[0].width() == frames[0].height() == 320
+    finally:
+        orb._stop_loader()
+        orb.close()
+
+
 def test_dashboard_has_no_visible_cards_or_push_to_talk(app, tmp_path):
     window = VirgoMainWindow(AppSettings(data_directory=tmp_path))
     window.show()
     app.processEvents()
     try:
         view = window.controller.screens.conversation
-        assert view.core.isVisible() and view.transcript.isVisible()
+        assert view.core.isVisible() and not view.chat_scroll.isVisible()
+        assert view.core.width() == 220
+        view.append_message("Virgo", "Test reply")
+        assert view.chat_scroll.isVisible() and view.core.isVisible()
+        assert view.core.parentWidget() is view.chat_orb_row
+        assert view.core.width() == 160
+        view.transcript.clear()
+        assert view.core.isVisible() and not view.chat_scroll.isVisible()
+        assert view.core.parentWidget() is view.body.widget(0)
+        assert view.core.width() == 220
         assert not view.push_to_talk.isVisible()
         assert not window.shell_view.content.navigation.isVisible()
         assert not window.shell_view.header.isVisible()

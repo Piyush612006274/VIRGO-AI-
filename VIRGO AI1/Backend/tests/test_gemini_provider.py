@@ -50,6 +50,30 @@ def test_quota_failure_does_not_expose_secret(monkeypatch):
     assert "secret-for-test" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (400, b'{"error":{"message":"API key not valid. Please pass a valid API key."}}', "API key is invalid"),
+        (404, b'{"error":{"message":"model not found"}}', "model 'gemini-3-flash-preview' is unavailable"),
+        (403, b'{"error":{"message":"permission denied"}}', "access is denied"),
+        (429, b'{"error":{"message":"quota exceeded"}}', "quota or rate limit"),
+    ],
+)
+def test_provider_errors_are_actionable_without_raw_response(monkeypatch, status, body, expected):
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-for-test")
+    provider = GeminiLLMProvider()
+
+    def fail(*args, **kwargs):
+        raise HTTPError("https://example.test", status, "failed", {}, io.BytesIO(body))
+
+    monkeypatch.setattr("virgo.providers.llm.gemini_provider.urlopen", fail)
+    with pytest.raises(ProviderUnavailableError) as error:
+        provider.health_check()
+    assert expected.casefold() in str(error.value).casefold()
+    assert "secret-for-test" not in str(error.value)
+    assert "API key not valid" not in str(error.value)
+
+
 def test_missing_key_fails_explicitly_without_network(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     provider = GeminiLLMProvider()

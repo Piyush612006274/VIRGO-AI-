@@ -27,6 +27,7 @@ def orb_mode(state: str) -> str:
 
 class _LoopLoader(QThread):
     loaded = Signal(str, object, float)
+    failed = Signal(str, str)
 
     def __init__(self, assets, parent):
         super().__init__(parent)
@@ -40,12 +41,18 @@ class _LoopLoader(QThread):
             try:
                 with av.open(str(self.assets / f"{mode}.mp4")) as video:
                     stream = video.streams.video[0]
-                    fps = float(stream.average_rate or 24)
-                    for frame in video.decode(stream):
+                    source_fps = float(stream.average_rate or 24)
+                    fps = min(18.0, source_fps)
+                    last_sample = -1
+                    for frame_index, frame in enumerate(video.decode(stream)):
                         if self.isInterruptionRequested():
                             return
-                        rgb = frame.reformat(width=384, height=384, format="rgb24")
-                        frames.append(QImage(bytes(rgb.planes[0]), 384, 384,
+                        sample = int(frame_index * fps / source_fps)
+                        if sample == last_sample:
+                            continue
+                        last_sample = sample
+                        rgb = frame.reformat(width=320, height=320, format="rgb24")
+                        frames.append(QImage(bytes(rgb.planes[0]), 320, 320,
                                              rgb.planes[0].line_size,
                                              QImage.Format.Format_RGB888).copy())
                 # Overlap the tail and head so the clip boundary never snaps.
@@ -58,9 +65,9 @@ class _LoopLoader(QThread):
                     painter.end()
                     frames[-overlap + index] = blended
                 self.loaded.emit(mode, frames[overlap:], fps)
-            except Exception:
+            except Exception as exc:
                 # Keep native media playback available if decoding fails.
-                continue
+                self.failed.emit(mode, f"{type(exc).__name__}: {exc}")
 
 
 class ReferenceOrbWidget(QWidget):

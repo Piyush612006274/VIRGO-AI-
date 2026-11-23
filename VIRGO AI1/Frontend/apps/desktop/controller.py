@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
@@ -10,7 +12,8 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import QSaveFile, QIODevice
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from apps.desktop.hands_free import HandsFreeMicrophone
 from apps.desktop.views import StageOneScreens
@@ -51,7 +54,7 @@ from virgo.capabilities.voice import (
     MicrophoneSTTIntegrationService,
     VoiceIdentityService,
 )
-from virgo.capabilities.voice.speech_text import speech_segments
+from virgo.capabilities.voice.speech_text import reading_segments, speech_segments
 from virgo.contracts.errors import VirgoError
 from virgo.contracts.events import ApplicationState, ApplicationStateChangedEvent
 from virgo.contracts.models import (
@@ -276,6 +279,7 @@ class DesktopApplicationController(QObject):
         self._recognition_cancelled = Event()
         self._pending_utterance = None
         self._speech_cancelled = Event()
+        self._reading_progress = None
         self.hands_free = HandsFreeMicrophone(capture_factory, self)
         self.hands_free.utterance.connect(self._receive_utterance)
         self.hands_free.speech_started.connect(self._speech_started)
@@ -388,7 +392,11 @@ class DesktopApplicationController(QObject):
         self._escape = QShortcut(QKeySequence("Escape"), conversation)
         self._escape.activated.connect(self.interrupt_response)
         self.screens.sessions.new_session.clicked.connect(self.create_session)
+        self.screens.conversation.new_chat.clicked.connect(self.create_session)
         self.screens.sessions.sessions.currentRowChanged.connect(self.select_session)
+        self.screens.conversation.recent.itemClicked.connect(
+            lambda item: self._open_recent_session(item)
+        )
         self.screens.sessions.query.textChanged.connect(self.refresh_sessions)
         self.screens.sessions.show_archived.toggled.connect(self.refresh_sessions)
         self.screens.sessions.rename.clicked.connect(self.rename_session)
@@ -404,6 +412,7 @@ class DesktopApplicationController(QObject):
         self.screens.creation.rollback.clicked.connect(self.rollback_creation)
         self.screens.security.analyze.clicked.connect(self.analyze_security)
         self.screens.security.cancel.clicked.connect(self.cancel_security)
+        self.screens.security.export_report.clicked.connect(self.export_security_report)
         self.screens.security.diagnostics.clicked.connect(self.inspect_security_system)
         self.screens.security.network_check.clicked.connect(self.check_localhost)
         self.screens.security.remediation_preview.clicked.connect(
@@ -850,6 +859,13 @@ class DesktopApplicationController(QObject):
         elif not self._voice_mode_enabled:
             return
         label = status
+        if status == "Listening" and (
+            not view.microphone.isChecked() or self.live_voice.muted
+        ):
+            label = "Microphone muted"
+            view.voice_state.setText(label)
+            view.core.set_state("idle")
+            return
         formats = self.live_voice.device_formats
         if formats and status in {"Listening", "Speaking"}:
             incoming, outgoing = formats
@@ -1041,15 +1057,16 @@ class DesktopApplicationController(QObject):
         )
 
     def _receive_utterance(self, chunks) -> None:
-        if (
-            self._closed
-            or self._recognizing
-            or not self.screens.conversation.microphone.isChecked()
-        ):
+        if self._closed or self._recognizing:
             return
         if self._active_correlation_id is not None:
+            # These chunks were captured before the active response was
+            # interrupted; retain that utterance even if the mic was muted
+            # while the queued callback was waiting to run.
             self._pending_utterance = chunks
             self.interrupt_response()
+            return
+        if not self.screens.conversation.microphone.isChecked():
             return
         self._recognizing = True
         self._recognition_cancelled = Event()
@@ -1209,7 +1226,56 @@ class DesktopApplicationController(QObject):
                 )
             return
         self.screens.conversation.text_input.clear()
+        if self._is_long_read_aloud_request(text):
+            self._start_long_reading(text)
+            return
         self._start_conversation(text, ConversationInputSource.TEXT, speak=False)
+
+    @staticmethod
+    def _is_long_read_aloud_request(text: str) -> bool:
+        normalized = " ".join(text.casefold().split())
+        reading = any(word in normalized for word in ("पढ़", "पाठ", "suna", "sunao", "read aloud", "recite"))
+        long_form = any(word in normalized for word in ("सुंदरकांड", "sunderkand", "sundarkand", "sundar kand", "sunder kand", "पूरा", "पूरा पाठ", "complete text"))
+        return reading and long_form
+
+    def _start_long_reading(self, prompt: str) -> None:
+        voice = self._settings.tts_voice
+        if voice is None:
+            self._show_error("Choose an installed Hindi capable voice in Settings before starting a long reading.")
+            return
+        self._speech_cancelled = Event()
+        cancellation = self._speech_cancelled
+        correlation_id = new_correlation_id()
+        self._active_correlation_id = correlation_id
+        self.screens.conversation.append_message("User", prompt)
+        self.screens.conversation.append_message("Virgo", "I’ll read the requested text in short sections. Say stop or press Escape to pause.")
+        self.screens.conversation.set_busy(True)
+        self.state_store.transition(ApplicationState.THINKING, status_message="Preparing long reading", correlation_id=correlation_id)
+
+        def operation() -> object:
+            passages = self.knowledge_repository.search_current(
+                "Sundarkand Sundarkand पाठ", KnowledgeScope.USER, "user", limit=20
+            )
+            source = "\n\n".join(item.statement for item in passages)
+            if not source.strip():
+                raise ValueError("Virgo has no verified Sundarkand text in local memory yet. Provide a text file or save a verified public-domain edition before requesting a full recitation.")
+            chunks = reading_segments(source)
+            self.state_store.transition(ApplicationState.SPEAKING, status_message=f"Reading section 1 of {len(chunks)}", correlation_id=correlation_id)
+            for index, segment in enumerate(chunks, start=1):
+                if cancellation.is_set() or self._closed:
+                    break
+                self.state_changed.emit("speaking", f"Reading section {index} of {len(chunks)}")
+                audio = self.tts.synthesize(TTSRequest(text=segment, voice=voice, correlation_id=correlation_id))
+                if not cancellation.is_set() and not self._closed:
+                    self.playback.play(audio, device_id=self._settings.output_device_id)
+            return {"sections": len(chunks), "cancelled": cancellation.is_set()}
+
+        def failed(message: str) -> None:
+            self._active_correlation_id = None
+            self.screens.conversation.set_busy(False)
+            self._show_error(message)
+
+        self._run(operation, lambda result: self.screens.conversation.append_message("Virgo", f"Reading {'paused' if result['cancelled'] else 'complete'} after {result['sections']} sections."), on_finished=self._conversation_finished, on_error=failed)
 
     def _start_conversation(
         self,
@@ -1472,6 +1538,7 @@ class DesktopApplicationController(QObject):
         self.session_lifecycle.create()
         self.screens.conversation.transcript.clear()
         self.refresh_sessions()
+        self.screens.select_screen("Conversation")
 
     def refresh_sessions(self, *_args: object) -> None:
         view = self.screens.sessions
@@ -1486,6 +1553,9 @@ class DesktopApplicationController(QObject):
             self.screens.sessions.set_sessions(
                 self._session_label(session) for session in sessions
             )
+            self.screens.conversation.recent.clear()
+            for session in sessions[:4]:
+                self.screens.conversation.recent.addItem(session.title or "Conversation")
             for row, session in enumerate(sessions):
                 item = self.screens.sessions.sessions.item(row)
                 item.setData(256, session.session_id)
@@ -1506,6 +1576,12 @@ class DesktopApplicationController(QObject):
             f"{session.title or 'Conversation'} â€” {session.updated_at:%Y-%m-%d %H:%M}"
         )
 
+    def _open_recent_session(self, item: object) -> None:
+        row = self.screens.conversation.recent.row(item)
+        if row >= 0:
+            self.select_session(row)
+            self.screens.select_screen("Conversation")
+
     def select_session(self, row: int) -> None:
         item = self.screens.sessions.sessions.item(row)
         if item is None:
@@ -1519,8 +1595,7 @@ class DesktopApplicationController(QObject):
         history = self.repository.load_history(session_id)
         self.screens.sessions.history.setPlainText(self._history_text(history))
         self.screens.conversation.transcript.setPlainText(self._history_text(history))
-        scroll = self.screens.conversation.transcript.verticalScrollBar()
-        scroll.setValue(scroll.maximum())
+        self.screens.conversation.scroll_to_bottom()
 
     def _selected_session_id(self) -> str | None:
         item = self.screens.sessions.sessions.currentItem()
@@ -1802,6 +1877,8 @@ class DesktopApplicationController(QObject):
         view.scope.setText(f"Scope: {canonical} / read-only / network disabled")
         view.findings.clear()
         view.details.clear()
+        view._result = None
+        view.export_report.setEnabled(False)
         view.set_busy(True)
         coordinator = SecurityAnalysisCoordinator(self.dispatcher, self.state_store)
         self._run(
@@ -1818,6 +1895,7 @@ class DesktopApplicationController(QObject):
         result: SecurityAnalysisResult = value  # type: ignore[assignment]
         view = self.screens.security
         view._result = result
+        view.export_report.setEnabled(True)
         self._populate_security_findings()
         counts = result.to_dict()["findings_by_severity"]
         view.summary.setText(
@@ -1843,6 +1921,55 @@ class DesktopApplicationController(QObject):
         )
         if getattr(view, "_visible_findings", ()):
             view.findings.setCurrentRow(0)
+        self._record_security_audit(result, "cancelled" if result.cancelled else "completed")
+
+    def _record_security_audit(self, result: SecurityAnalysisResult, status: str) -> None:
+        database = self._app_settings.data_directory / "security" / "audit.sqlite3"
+        try:
+            database.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(database, timeout=5) as connection:
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS assessments (analysis_id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, target_type TEXT NOT NULL, scope_root TEXT NOT NULL, objective TEXT NOT NULL, status TEXT NOT NULL, findings INTEGER NOT NULL, report_json TEXT NOT NULL)"
+                )
+                connection.execute(
+                    "INSERT OR REPLACE INTO assessments(analysis_id,target_type,scope_root,objective,status,findings,report_json) VALUES(?,?,?,?,?,?,?)",
+                    (result.analysis_id, result.target.target_type.value, result.scope.target.root,
+                     result.objective.value, status, len(result.findings),
+                     json.dumps(result.to_dict(), ensure_ascii=False)),
+                )
+                connection.commit()
+            self.screens.security.audit_status.setText("Assessment history saved in local SQLite storage.")
+        except (OSError, sqlite3.Error) as error:
+            self.screens.security.audit_status.setText(
+                f"Assessment history could not be saved ({type(error).__name__})."
+            )
+
+    def export_security_report(self) -> None:
+        view = self.screens.security
+        result = getattr(view, "_result", None)
+        if result is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            view, "Export security report", "virgo-security-report.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+        report = result.to_dict()
+        report["limitations"] = [
+            "Static checks only. Findings require review and do not confirm exploitability.",
+            "No external scanner was run by this assessment.",
+        ]
+        payload = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8")
+        output = QSaveFile(path)
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            view.status.setText("Could not open the report destination.")
+        elif output.write(payload) != len(payload):
+            output.cancelWriting()
+            view.status.setText("Could not write the full report.")
+        elif output.commit():
+            view.status.setText("Security report exported.")
+        else:
+            view.status.setText("Could not save the report.")
 
     def _populate_security_findings(self) -> None:
         view = self.screens.security
@@ -2899,7 +3026,7 @@ class DesktopApplicationController(QObject):
             self.hands_free.suspend(True)
         elif not self._recognizing:
             self.hands_free.suspend(False)
-        if state == "idle" and self.hands_free.running:
+        if state == "idle" and self.hands_free.running and self._voice_mode_enabled:
             self.screens.conversation.voice_state.setText("Listening Â· microphone on")
             self.screens.conversation.core.set_state("listening")
 

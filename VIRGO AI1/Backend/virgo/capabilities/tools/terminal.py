@@ -232,6 +232,70 @@ def approve_elevation(job_id):
                   installer_sha256=installer_sha256)
 
 
+def _wait_for_job(job_id, timeout=32):
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = _snapshot(job_id)
+        if not result.get("running"):
+            return result
+        time.sleep(0.05)
+    return {"ok": False, "job_id": job_id, "running": True,
+            "message": "Status command is still running. Poll terminal_status."}
+
+
+def run_git_status(workspace):
+    """Run a fixed, read-only Git status and capture its result."""
+    if not workspace:
+        return {"ok": False, "message": "Provide the open workspace path."}
+    try:
+        directory = Path(workspace).expanduser().resolve(strict=True)
+    except OSError:
+        return {"ok": False, "message": "Workspace path does not exist."}
+    if not directory.is_dir() or not (directory / ".git").exists():
+        return {"ok": False, "message": "Selected workspace is not a Git repository."}
+    git = shutil.which("git")
+    if not git:
+        return {"ok": False, "message": "Git is not installed or unavailable in PATH."}
+    result = _start([git, "status", "--short", "--branch"], directory, 30)
+    if not result.get("job_id"):
+        return result
+    return _wait_for_job(result["job_id"])
+
+
+def open_visible_terminal(workspace, command):
+    """Open a visible user terminal with a fixed approved command."""
+    if command != "git status":
+        return {"ok": False, "message": "Only the approved git status command is supported."}
+    if not workspace:
+        return {"ok": False, "message": "Provide the open workspace path."}
+    try:
+        directory = Path(workspace).expanduser().resolve(strict=True)
+    except OSError:
+        return {"ok": False, "message": "Workspace path does not exist."}
+    if not directory.is_dir() or not (directory / ".git").exists():
+        return {"ok": False, "message": "Selected workspace is not a Git repository."}
+    if os.name == "nt":
+        executable = shutil.which("wt.exe")
+        if executable:
+            argv = [executable, "-d", str(directory), "powershell.exe", "-NoExit",
+                    "-Command", "git status"]
+        else:
+            executable = shutil.which("powershell.exe")
+            if not executable:
+                return {"ok": False, "message": "Windows Terminal and PowerShell are unavailable."}
+            argv = [executable, "-NoExit", "-Command", "Set-Location -LiteralPath "
+                    + "'" + str(directory).replace("'", "''") + "'; git status"]
+        try:
+            process = subprocess.Popen(argv, shell=False,
+                                       creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        except OSError as error:
+            return {"ok": False, "message": f"Terminal could not open: {type(error).__name__}."}
+        return {"ok": True, "pid": process.pid, "visible": True,
+                "message": "A visible terminal opened with git status."}
+    return {"ok": False, "message": "Visible terminal launch is supported on Windows only."}
+
+
 def execute(name, arguments):
     arguments = arguments or {}
     if name == "terminal_status":

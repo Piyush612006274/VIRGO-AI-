@@ -89,7 +89,7 @@ def test_session_refresh_does_not_reload_or_reset_chat(app, tmp_path):
             view.append_message("User", "Message " + str(i))
         app.processEvents()
         before = view.transcript.toPlainText()
-        scroll = view.transcript.verticalScrollBar()
+        scroll = view.chat_scroll.verticalScrollBar()
         scroll.setValue(scroll.maximum())
         c.refresh_sessions()
         app.processEvents()

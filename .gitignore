@@ -11,3 +11,5 @@ env/
 .pytest_cache/
 node_modules/
 data/
+_test_tmp/
+**/_test_tmp/

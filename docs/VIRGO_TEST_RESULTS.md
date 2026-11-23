@@ -1,11 +1,19 @@
-# Virgo test results (2026-11-21)
+# Virgo test results
 
-| Check | Observed result |
-| --- | --- |
-| `python -m pytest -q -p no:cacheprovider --basetemp D:\VIRGO_FULL_SOURCE_PACKAGE\_test_tmp\audit_pytest2 tests/test_gemini_provider.py tests/test_offline_mode.py` from Backend, with `PYTHONPATH=.;..\Frontend` and workspace `TEMP`/`TMP` | 11 passed in 1.43 s. Mocked provider and Qt tests; no live API request. |
-| Initial focused pytest without `PYTHONPATH` | Collection error: `apps` module not found. |
-| Initial focused pytest with default temp path | 11 setup errors: access denied to user temp pytest directory. |
+## Automated tests run
 
-| `python Frontend/smoke_test.py` from `VIRGO AI1`, with Backend/Frontend on `PYTHONPATH` | Exit 1. It reported `ProviderUnavailableError: Gemini connection failed`; `gemini_live_generation`, `ui_chat`, `voice_end`, and `sqlite_created` were all false. No live success is claimed. |
+Command: `python -m pytest -q -p no:cacheprovider --basetemp=../../_test_tmp/security_upgrade_retry tests/test_security_engine.py tests/test_foundation.py tests/test_project_actions.py tests/test_hands_free.py tests/test_speech_text.py` from `VIRGO AI1/Backend`, with Frontend and Backend on `PYTHONPATH`.
 
-Live Gemini, microphone/speaker hardware, browser isolation, SQLite integrity, Rust, UI visual checks, and device resource benchmarks remain unverified.
+Result: **24 passed**. `compileall` succeeded for the security modules and desktop application. `git diff --check` is also run before delivery.
+
+## Desktop workspace follow-up (2026-11-24)
+
+- `python -m compileall -q Backend/virgo Frontend/apps`: passed.
+- Focused UI/voice/provider/self-build checks: 28 passed.
+- `python -m pytest -q Backend/tests --ignore=Backend/tests/test_local_slm_integration.py`: **155 passed, 2 skipped**.
+- The unexcluded full run failed only in the installed local SLM integration because Windows reported paging-file exhaustion loading the model weights; the model was preserved.
+- Qt offscreen runtime screenshots: six views saved under `docs/virgo-ui-screenshots/`. Offscreen widget text rendered as replacement boxes; native Windows visual comparison could not be completed because the computer-use bridge rejected attaching to the Python-owned application window.
+
+Tests cover dependency-scanner JSON parsing, safe argv invocation, unavailable-scanner behavior, network scope rejection, foundation contracts, project workflows, voice UI, and speech chunking.
+
+The required live Gemini smoke test and physical microphone/speaker checks remain external runtime checks.

@@ -26,3 +26,17 @@ def speech_segments(text: str, limit: int = 420) -> tuple[str, ...]:
     if current:
         segments.append(current)
     return tuple(segments)
+
+
+def reading_segments(text: str, limit: int = 360) -> tuple[str, ...]:
+    """Split long readings at paragraph and sentence boundaries without dropping text."""
+    if not 1 <= limit <= 500:
+        raise ValueError("Reading segment limit must be between 1 and 500")
+    normalized = "\n".join(line.strip() for line in text.splitlines()).strip()
+    chunks = []
+    for paragraph in re.split(r"\n\s*\n|(?<=॥)\s*\n", normalized):
+        paragraph = " ".join(paragraph.split())
+        if not paragraph:
+            continue
+        chunks.extend(speech_segments(paragraph, limit))
+    return tuple(chunks)

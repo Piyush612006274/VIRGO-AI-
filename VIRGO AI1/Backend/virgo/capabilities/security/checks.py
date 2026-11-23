@@ -4,6 +4,9 @@ import ast
 import json
 import re
 import tomllib
+import subprocess
+import shutil
+import json
 from hashlib import sha256
 from pathlib import Path
 
@@ -357,13 +360,19 @@ class DependencyManifestCheck:
         name = path.name.lower()
         try:
             if name == "package.json":
-                return self._package_json(path, relative_path, text)
-            if name == "pyproject.toml":
-                return self._pyproject(path, relative_path, text)
-            if name == "cargo.toml":
-                return self._cargo(path, relative_path, text)
-            if name.startswith("requirements") and path.suffix.lower() == ".txt":
-                return self._requirements(relative_path, text)
+                findings = list(self._package_json(path, relative_path, text))
+            elif name == "package-lock.json":
+                findings = []
+            elif name == "pyproject.toml":
+                findings = list(self._pyproject(path, relative_path, text))
+            elif name == "cargo.toml":
+                findings = list(self._cargo(path, relative_path, text))
+            elif name.startswith("requirements") and path.suffix.lower() == ".txt":
+                findings = list(self._requirements(relative_path, text))
+            else:
+                return ()
+            findings.extend(_external_dependency_findings(path, relative_path))
+            return tuple(findings)
         except (json.JSONDecodeError, tomllib.TOMLDecodeError, ValueError, TypeError):
             return (
                 _finding(
@@ -441,6 +450,8 @@ class DependencyManifestCheck:
                 )
             )
         return tuple(findings)
+
+
 
     def _pyproject(
         self, path: Path, relative_path: str, text: str
@@ -541,6 +552,58 @@ class DependencyManifestCheck:
                 ),
             )
         return ()
+
+
+def _external_dependency_findings(path: Path, relative_path: str) -> list[SecurityFinding]:
+    """Use installed, read-only dependency scanners on recognized manifests."""
+    findings: list[SecurityFinding] = []
+    if path.name.startswith("requirements") and path.suffix.lower() == ".txt" and shutil.which("pip-audit"):
+        command = ["pip-audit", "--format", "json", "-r", str(path)]
+        tool = "pip-audit"
+    elif path.name == "package-lock.json" and shutil.which("osv-scanner"):
+        command = ["osv-scanner", "scan", "--format", "json", "--lockfile", str(path)]
+        tool = "osv-scanner"
+    else:
+        return findings
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                errors="replace", timeout=90, check=False,
+                                shell=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return findings
+    try:
+        payload = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        return findings
+    vulnerabilities = payload.get("dependencies", []) if tool == "pip-audit" else payload.get("results", [])
+    for dependency in vulnerabilities:
+        if tool == "pip-audit":
+            package = dependency.get("name", "unknown")
+            for vulnerability in dependency.get("vulns", []):
+                identifier = vulnerability.get("id", "unconfirmed")
+                findings.append(_finding(
+                    "dependency.pip-audit", SecurityCategory.DEPENDENCY_CONFIGURATION,
+                    f"Dependency advisory reported: {identifier}",
+                    "Installed pip-audit reported an advisory for this dependency. Verify applicability against the deployed version.",
+                    SecuritySeverity.HIGH, 0.9, relative_path,
+                    f"Scanner: pip-audit; package: {package}; advisory: {identifier}",
+                    "Upgrade to a fixed compatible release and rerun pip-audit.",
+                ))
+        else:
+            for package in dependency.get("packages", []):
+                name = package.get("package", {}).get("name", "unknown")
+                for vulnerability in package.get("vulnerabilities", []):
+                    identifier = vulnerability.get("id", "unconfirmed")
+                    findings.append(_finding(
+                        "dependency.osv-scanner", SecurityCategory.DEPENDENCY_CONFIGURATION,
+                        f"Dependency advisory reported: {identifier}",
+                        "Installed OSV-Scanner reported an advisory for this dependency. Confirm the affected version and reachability.",
+                        SecuritySeverity.HIGH, 0.9, relative_path,
+                        f"Scanner: osv-scanner; package: {name}; advisory: {identifier}",
+                        "Review the advisory and upgrade to a fixed compatible release.",
+                    ))
+    return findings
+
 
 
 class SelectedLogSecurityCheck:

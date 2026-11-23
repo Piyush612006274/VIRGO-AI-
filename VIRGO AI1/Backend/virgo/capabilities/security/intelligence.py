@@ -82,11 +82,13 @@ class OptionalSecurityToolRegistry:
         return (
             self._status("nmap", "Bounded defensive network metadata"),
             self._status("tshark", "Explicit packet-capture analysis"),
-            SecurityToolStatus(
-                tool_id="credential-audit",
-                status=SecurityProviderStatus.NOT_CONFIGURED,
-                purpose="Future explicitly approved high-risk credential audit",
-            ),
+            self._status("zap", "Manual web security review"),
+            self._status("burpsuite", "Manual web security review"),
+            self._status("semgrep", "Static source review"),
+            self._status("bandit", "Python source review"),
+            self._status("pip-audit", "Python dependency advisories"),
+            self._status("osv-scanner", "Dependency advisories"),
+            self._status("yara", "Static file indicators"),
         )
 
     @staticmethod

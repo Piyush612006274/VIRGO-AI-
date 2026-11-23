@@ -1,9 +1,9 @@
 """Central Phase 2 presentation tokens and native Qt stylesheet."""
 
-BACKGROUND, SURFACE, RAISED = "#050811", "#0b1220", "#101a2b"
-CYAN, BLUE, VIOLET = "#55e9ff", "#2f7dff", "#8b5cf6"
-GREEN, AMBER, RED = "#48d597", "#f5b942", "#ff5c75"
-TEXT, MUTED, LINE = "#e8f3ff", "#8ca0b8", "#20324d"
+BACKGROUND, SURFACE, RAISED = "#080808", "#171717", "#202020"
+CYAN, BLUE, VIOLET = "#f5f5f5", "#d4d4d4", "#b8b8b8"
+GREEN, AMBER, RED = "#d7d7d7", "#c8c8c8", "#ef7777"
+TEXT, MUTED, LINE = "#f5f5f5", "#a3a3a3", "#303030"
 SPACING, RADIUS, MOTION_MS = 12, 12, 700
 
 PHASE_TWO_STYLE = f"""
@@ -16,26 +16,26 @@ QLabel#screenTitle {{ color: {TEXT}; font-size: 22px; font-weight: 650; }}
 QLabel#sectionTitle {{ color: {CYAN}; font-size: 15px; font-weight: 650; }}
 QLabel#muted {{ color: {MUTED}; }}
 QPushButton {{ background: {RAISED}; border: 1px solid {LINE}; border-radius: 8px; padding: 8px 12px; min-height: 18px; }}
-QPushButton:hover {{ border-color: {CYAN}; }}
-QPushButton:focus {{ border: 2px solid {CYAN}; }}
-QPushButton:checked, QPushButton#primary {{ background: #123250; border-color: {CYAN}; }}
+QPushButton:hover {{ background: #292929; border-color: #666666; }}
+QPushButton:focus {{ border: 2px solid #b8b8b8; }}
+QPushButton:checked, QPushButton#primary {{ background: #292929; border-color: #777777; }}
 QPushButton#danger {{ border-color: {RED}; color: #ffdbe1; }}
 QPushButton:disabled {{ color: #607189; background: #0a101b; border-color: #172338; }}
-QLineEdit, QTextEdit, QListWidget, QComboBox {{ background: #070d18; border: 1px solid {LINE}; border-radius: 8px; padding: 7px; selection-background-color: {BLUE}; }}
-QLineEdit:focus, QTextEdit:focus, QListWidget:focus, QComboBox:focus {{ border-color: {CYAN}; }}
+QLineEdit, QTextEdit, QListWidget, QComboBox {{ background: #101010; border: 1px solid {LINE}; border-radius: 8px; padding: 7px; selection-background-color: #454545; }}
+QLineEdit:focus, QTextEdit:focus, QListWidget:focus, QComboBox:focus {{ border-color: #8a8a8a; }}
 QScrollArea, QScrollArea QWidget#qt_scrollarea_viewport {{ border: none; background: {BACKGROUND}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; }}
 QScrollBar::handle:vertical {{ background: #29415f; border-radius: 5px; min-height: 28px; }}
 QProgressBar {{ background: #07101c; border: 1px solid {LINE}; border-radius: 5px; text-align: center; }}
-QProgressBar::chunk {{ background: {CYAN}; border-radius: 4px; }}
+QProgressBar::chunk {{ background: #b5b5b5; border-radius: 4px; }}
 QGroupBox {{ border: 1px solid {LINE}; border-radius: 10px; margin-top: 14px; padding-top: 12px; }}
-QGroupBox::title {{ color: {CYAN}; subcontrol-origin: margin; left: 12px; padding: 0 5px; }}
+QGroupBox::title {{ color: {TEXT}; subcontrol-origin: margin; left: 12px; padding: 0 5px; }}
 """
 
 
 PHASE_TWO_STYLE += r"""
-# Premium voice-first dashboard
-QWidget#appShell { background: #03060e; }
+/* Voice dashboard */
+QWidget#appShell { background: #080808; }
 QLabel#brandLabel { color: #f4f1ff; font-size: 16px; font-weight: 760; }
 QLabel#railStatus { color: #55e39d; font-size: 11px; padding: 4px 0 8px 2px; }
 QLabel#railSection { color: #6e7790; font-size: 9px; font-weight: 720; letter-spacing: 1.2px; }

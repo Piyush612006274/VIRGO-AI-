@@ -36,6 +36,11 @@ def execute_action(name, arguments, instruction=""):
     if name in {"run_command", "install_software", "terminal_status", "terminal_cancel"}:
         from virgo.capabilities.tools.terminal import execute
         return execute(name, arguments)
+    if name in {"git_status", "open_status_terminal"}:
+        from virgo.capabilities.tools.terminal import run_git_status, open_visible_terminal
+        if name == "git_status":
+            return run_git_status(arguments.get("workspace", ""))
+        return open_visible_terminal(arguments.get("workspace", ""), arguments.get("command", ""))
     if isinstance(name, str) and name.startswith("file_"):
         from virgo.capabilities.tools.file_actions import perform
         return perform(name, arguments)
@@ -215,6 +220,21 @@ DECLARATIONS = [
             "properties": {"query": {"type": "STRING"}},
             "required": ["query"],
         },
+    },
+    {
+        "name": "git_status",
+        "description": "Run read-only git status in the open VS Code workspace or an explicitly provided project directory. Returns captured stdout and exit code for explanation.",
+        "parameters": {"type": "OBJECT", "properties": {
+            "workspace": {"type": "STRING", "description": "Absolute path of the workspace"}
+        }, "required": ["workspace"]},
+    },
+    {
+        "name": "open_status_terminal",
+        "description": "Open a visible Windows Terminal in the selected VS Code workspace and run the fixed read-only git status command.",
+        "parameters": {"type": "OBJECT", "properties": {
+            "workspace": {"type": "STRING"},
+            "command": {"type": "STRING", "enum": ["git status"]},
+        }, "required": ["workspace", "command"]},
     },
     {
         "name": "open_app",
