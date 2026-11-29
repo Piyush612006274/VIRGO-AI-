@@ -43,6 +43,15 @@ class TransformersSLMRuntime:
             str(self.root), local_files_only=True, trust_remote_code=False,
             use_safetensors=True, dtype=torch.float32 if target == "cpu" else torch.float16,
         ).to(target)
+        adapter_path = (
+            Path(os.environ.get("VIRGO_DATA_DIRECTORY", str(self.root.parent.parent)))
+            / "learning" / "conversation_adapter" / "adapter.safetensors"
+        )
+        if adapter_path.is_file():
+            from virgo.capabilities.learning.self_build_sft import attach_lora, load_adapter
+
+            adapters = attach_lora(self.model)
+            load_adapter(adapters, adapter_path)
         self.model.eval()
 
     def health_check(self) -> bool:

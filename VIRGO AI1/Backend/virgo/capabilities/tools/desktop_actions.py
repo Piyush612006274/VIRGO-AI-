@@ -186,7 +186,7 @@ def _execute_action(name, arguments):
 DECLARATIONS = [
     {
         "name": "research_web",
-        "description": "Search the public web and return up to five cited results directly in Virgo's conversation without opening a browser. Use for current facts and general web research.",
+        "description": "Search the public web in the background and return up to five cited results in Virgo chat. Leaves the user's browser and active tab untouched. Use when the user wants to keep browsing without interruption.",
         "parameters": {"type": "OBJECT", "properties": {
             "query": {"type": "STRING"},
         }, "required": ["query"]},

@@ -31,6 +31,41 @@ def test_desktop_uses_original_state_driven_orb_assets(app):
     assert screens.conversation.voice_state.text() == "Ready"
 
 
+def test_orb_double_click_replaces_only_chat_messages(app):
+    screens = StageOneScreens()
+    screens.select_screen("Conversation")
+    chat = screens.conversation
+    chat.append_message("User", "A saved message")
+    chat.core.double_clicked.emit()
+    assert chat._orb_expanded
+    assert chat.chat_display.currentWidget() is chat.expanded_orb_page
+    assert chat.core.parentWidget() is chat.expanded_orb_page
+    assert not chat.text_input.isHidden()
+    chat.core.double_clicked.emit()
+    assert not chat._orb_expanded
+    assert chat.chat_display.currentWidget() is chat.chat_scroll
+    assert "A saved message" in chat.transcript.toPlainText()
+
+
+def test_expanded_orb_has_no_square_image_corners(app):
+    from PySide6.QtGui import QColor
+
+    screens = StageOneScreens()
+    screens.resize(1100, 740)
+    screens.show()
+    screens.select_screen("Conversation")
+    chat = screens.conversation
+    chat.core.set_reduced_motion(True)
+    chat.core.double_clicked.emit()
+    app.processEvents()
+    image = chat.core.grab().toImage()
+    background = QColor("#101010")
+    assert image.pixelColor(2, 2) == background
+    assert image.pixelColor(image.width() // 2, image.height() // 2) != background
+    assert chat.core.width() <= 300
+    screens.close()
+
+
 def test_chat_keeps_speaker_turns_and_streams_assistant_incrementally(app):
     screens = StageOneScreens()
     chat = screens.conversation

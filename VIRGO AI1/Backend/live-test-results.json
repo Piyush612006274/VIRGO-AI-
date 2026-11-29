@@ -1,7 +1,7 @@
 {
-  "gemini_live_generation": false,
-  "ui_chat": false,
-  "voice_end": false,
-  "sqlite_created": false,
-  "live_api_error": "ProviderUnavailableError: Gemini rejected the request or API key."
+  "gemini_live_generation": true,
+  "ui_chat": true,
+  "voice_end": true,
+  "sqlite_created": true,
+  "live_api_error": null
 }

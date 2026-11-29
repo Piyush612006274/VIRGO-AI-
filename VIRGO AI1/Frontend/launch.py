@@ -17,6 +17,7 @@ def configure():
                 key, value = line.split("=", 1)
                 os.environ.setdefault(key.strip(), value.strip())
     os.environ["VIRGO_DATA_DIRECTORY"] = str(ROOT / "Database")
+    os.environ["VIRGO_TEACHER_DATA_DIR"] = str(ROOT / "Database" / "learning")
 
 
 if __name__ == "__main__":

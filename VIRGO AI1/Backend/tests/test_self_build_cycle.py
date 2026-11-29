@@ -24,25 +24,29 @@ class FakeProvider:
         )
 
 
-def test_local_first_gemini_fallback_and_human_gate(tmp_path):
+def test_local_retry_uses_validation_feedback_and_human_gate(tmp_path):
     target = tmp_path / "Backend" / "virgo" / "feature.py"
     target.parent.mkdir(parents=True)
     target.write_text("VALUE = 1\n", encoding="utf-8")
-    local = FakeProvider("local", "broken syntax !")
-    gemini = FakeProvider("gemini", "VALUE = 2\n")
+    class RepairingProvider(FakeProvider):
+        def generate(self, request):
+            self.content = "VALUE = 2\n" if "Fix the previous validation error" in request.prompt else "broken syntax !"
+            return super().generate(request)
+
+    local = RepairingProvider("local", "broken syntax !")
 
     def validate(root, relative, content):
         if content.startswith("broken"):
             raise SyntaxError("candidate invalid")
         return ("syntax: passed", "tests: passed")
 
-    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", local, gemini, validate)
+    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", local, validate)
     with pytest.raises(PermissionError):
         cycle.prepare("Change value", "Backend/virgo/feature.py", user_requested=False)
     candidate = cycle.prepare("Change value", "Backend/virgo/feature.py", user_requested=True)
-    assert local.calls == gemini.calls == 1
+    assert local.calls == 2
     assert candidate.status == "awaiting_user_verification"
-    assert candidate.provider == "gemini"
+    assert candidate.provider == "local"
     assert target.read_text(encoding="utf-8") == "VALUE = 1\n"
     with pytest.raises(PermissionError):
         cycle.accept(user_verified=False)
@@ -50,13 +54,59 @@ def test_local_first_gemini_fallback_and_human_gate(tmp_path):
     assert target.read_text(encoding="utf-8") == "VALUE = 2\n"
 
 
-def test_self_build_tries_second_gemini_model_after_unavailable_first(tmp_path):
+def test_owner_enabled_auto_install_uses_tested_candidate(tmp_path):
+    target = tmp_path / "Backend" / "virgo" / "feature.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+    local = FakeProvider("local", "VALUE = 2\n")
+    cycle = SelfBuildCycle(
+        tmp_path, tmp_path / "memory.json", local,
+        lambda *_: ("syntax: passed", "tests: passed"),
+    )
+    cycle.prepare("Change value", "Backend/virgo/feature.py", user_requested=True)
+    cycle.accept(auto_install=True)
+    assert target.read_text(encoding="utf-8") == "VALUE = 2\n"
+
+
+def test_failed_local_revisions_leave_original_untouched(tmp_path):
+    target = tmp_path / "Backend" / "virgo" / "feature.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+    local = FakeProvider("local", "broken syntax !")
+    cycle = SelfBuildCycle(
+        tmp_path, tmp_path / "memory.json", local,
+        lambda _root, _relative, content: (compile(content, "candidate.py", "exec"),),
+    )
+    with pytest.raises(RuntimeError, match="original source is intact"):
+        cycle.prepare("Fix value", "Backend/virgo/feature.py", user_requested=True)
+    assert local.calls == 3
+    assert target.read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_install_verification_error_restores_previous_source(tmp_path, monkeypatch):
+    import virgo.capabilities.agents.self_build_cycle as module
+
+    target = tmp_path / "Backend" / "virgo" / "feature.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+    local = FakeProvider("local", "VALUE = 2\n")
+    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", local, lambda *_: ("passed",))
+    cycle.prepare("Change value", "Backend/virgo/feature.py", user_requested=True)
+    def fail_parse(*_args, **_kwargs):
+        raise SyntaxError("post-install check failed")
+    monkeypatch.setattr(module.ast, "parse", fail_parse)
+    with pytest.raises(SyntaxError, match="post-install"):
+        cycle.accept(auto_install=True)
+    assert target.read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_self_build_tries_local_models_without_external_fallback(tmp_path):
     from virgo.contracts.errors import ProviderUnavailableError
 
     target = tmp_path / "Backend" / "virgo" / "feature.py"
     target.parent.mkdir(parents=True)
     target.write_text("VALUE = 1\n", encoding="utf-8")
-    local = FakeProvider("local", "invalid syntax !")
+    local = FakeProvider("local", "VALUE = 2\n")
 
     class FallbackProvider(FakeProvider):
         def list_models(self):
@@ -64,15 +114,15 @@ def test_self_build_tries_second_gemini_model_after_unavailable_first(tmp_path):
 
         def generate(self, request):
             if request.model == "busy-model":
-                raise ProviderUnavailableError("Gemini request failed (HTTP 503).", source_module=__name__)
+                raise ProviderUnavailableError("Local model unavailable.", source_module=__name__)
             return super().generate(request)
 
-    gemini = FallbackProvider("gemini", "VALUE = 2\n")
+    local = FallbackProvider("local", "VALUE = 2\n")
     def validate(_root, _relative, content):
         compile(content, "candidate.py", "exec")
         return ("tests: passed",)
 
-    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", local, gemini, validate)
+    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", local, validate)
     candidate = cycle.prepare("Change value", "Backend/virgo/feature.py", user_requested=True)
     assert candidate.proposed_content == "VALUE = 2\n"
     assert any("busy-model" in error for error in cycle.last_errors)
@@ -85,7 +135,7 @@ def test_memory_persists_and_stale_candidate_cannot_apply(tmp_path):
     target.write_text('"""Original capability."""\nVALUE = 1\n', encoding="utf-8")
     memory = tmp_path / "memory.json"
     model = FakeProvider("local", "VALUE = 2\n")
-    cycle = SelfBuildCycle(tmp_path, memory, model, model, lambda *_: ("passed",))
+    cycle = SelfBuildCycle(tmp_path, memory, model, lambda *_: ("passed",))
     assert cycle.inspect()["files"][0]["description"] == "Original capability."
     target.write_text('"""New capability."""\nVALUE = 1\n', encoding="utf-8")
     assert cycle.inspect()["files"][0]["description"] == "New capability."
@@ -112,7 +162,7 @@ def test_desktop_requires_plan_and_acceptance(app, tmp_path):
     target.parent.mkdir(parents=True)
     target.write_text("VALUE = 1\n", encoding="utf-8")
     model = FakeProvider("local", "VALUE = 2\n")
-    cycle = SelfBuildCycle(root, tmp_path / "memory.json", model, model,
+    cycle = SelfBuildCycle(root, tmp_path / "memory.json", model,
                            lambda *_: ("syntax: passed", "tests: passed"))
     window = VirgoMainWindow(
         AppSettings(data_directory=tmp_path / "data"),
@@ -183,7 +233,7 @@ def test_diagnosis_ranks_current_source_without_changing_it(tmp_path):
     other.parent.mkdir(parents=True)
     other.write_text('"""Browser tabs."""\n', encoding="utf-8")
     model = FakeProvider("local", "")
-    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", model, model)
+    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", model)
     ranked = cycle.diagnose("Virgo voice जवाब देते देते चुप हो जाती है")
     assert ranked[0]["path"] == "Backend/virgo/providers/llm/live_voice.py"
     assert "live" in ranked[0]["evidence"]

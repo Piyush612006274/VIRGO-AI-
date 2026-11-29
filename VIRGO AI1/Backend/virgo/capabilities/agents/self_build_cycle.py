@@ -1,4 +1,4 @@
-"""One explicitly requested, staged self-build with a human acceptance gate."""
+"""One explicitly requested, staged self-build with tested installation."""
 
 from __future__ import annotations
 
@@ -163,14 +163,13 @@ def _validate_stage(root: Path, relative: str, content: str) -> tuple[str, ...]:
 
 
 class SelfBuildCycle:
-    """Prepare in isolation; only an explicit accept changes the installed app."""
+    """Prepare in isolation and install only after the requested checks pass."""
 
-    def __init__(self, root: Path, memory_path: Path, local, gemini,
+    def __init__(self, root: Path, memory_path: Path, local,
                  validator: Callable[[Path, str, str], tuple[str, ...]] = _validate_stage):
         self.root = root.resolve(strict=True)
         self.memory_path = memory_path
         self.local = local
-        self.gemini = gemini
         self.validator = validator
         self.candidate: Candidate | None = None
         self.last_errors: tuple[str, ...] = ()
@@ -204,41 +203,51 @@ class SelfBuildCycle:
         context = next((item for item in memory["files"] if item["path"] == relative), None)
         prompt = f"{instruction}\nCapability memory: {json.dumps(context or {}, ensure_ascii=False)}"
         errors = []
-        for provider in (self.local, self.gemini):
-            models = provider.list_models()
-            if not models:
-                errors.append(f"{provider.provider_name}: no usable model is available")
-            for model in models:
-                try:
-                    proposal = CreationGenerator(provider).propose(
-                        operation, intent=prompt + ("\nPrevious validation error: " + errors[-1][-1200:] if errors else ""),
-                        model=model, existing_content=text,
-                    )
-                    if len(proposal.proposed_content.encode("utf-8")) > 80_000:
-                        raise ValueError("Candidate exceeds the one-file review limit")
-                    if proposal.proposed_content == text:
-                        raise ValueError("Candidate did not change the requested source file")
-                    checks = self.validator(self.root, relative, proposal.proposed_content)
-                    self.candidate = Candidate(relative, _hash(original), proposal.proposed_content,
-                                               provider.provider_name, checks)
-                    self.last_errors = tuple(errors)
-                    return self.candidate
-                except Exception as error:
-                    errors.append(f"{provider.provider_name}/{model}: {type(error).__name__}: {str(error)[:1200]}")
+        models = self.local.list_models()
+        if not models:
+            raise RuntimeError("Local SLM is unavailable; no source was changed")
+        for attempt in range(3):
+            model = models[attempt % len(models)]
+            try:
+                proposal = CreationGenerator(self.local).propose(
+                    operation,
+                    intent=prompt + ("\nFix the previous validation error: " + errors[-1][-1200:] if errors else ""),
+                    model=model, existing_content=text,
+                )
+                if len(proposal.proposed_content.encode("utf-8")) > 80_000:
+                    raise ValueError("Candidate exceeds the one-file review limit")
+                if proposal.proposed_content == text:
+                    raise ValueError("Candidate did not change the requested source file")
+                checks = self.validator(self.root, relative, proposal.proposed_content)
+                self.candidate = Candidate(relative, _hash(original), proposal.proposed_content,
+                                           self.local.provider_name, checks)
+                self.last_errors = tuple(errors)
+                return self.candidate
+            except Exception as error:
+                errors.append(f"local attempt {attempt + 1}/{model}: {type(error).__name__}: {str(error)[:1200]}")
         self.last_errors = tuple(errors)
-        raise RuntimeError("Local and Gemini attempts failed: " + " | ".join(errors))
+        raise RuntimeError("Local self-build attempts failed; original source is intact: " + " | ".join(errors))
 
-    def accept(self, *, user_verified: bool) -> Path:
-        if not user_verified or self.candidate is None:
-            raise PermissionError("User verification of a tested candidate is required")
+    def accept(self, *, user_verified: bool = False, auto_install: bool = False) -> Path:
+        if not (user_verified or auto_install) or self.candidate is None:
+            raise PermissionError("A tested candidate and install authorization are required")
         candidate = self.candidate
         target = _target(self.root, candidate.target)
         if _hash(target.read_bytes()) != candidate.original_sha256:
             raise RuntimeError("Source changed after preview; prepare a new candidate")
         temporary = target.with_name(target.name + ".virgo-candidate")
+        backup = target.with_name(target.name + ".virgo-backup")
         try:
-            temporary.write_text(candidate.proposed_content, encoding="utf-8")
+            backup.write_bytes(target.read_bytes())
+            temporary.write_bytes(candidate.proposed_content.encode("utf-8"))
             temporary.replace(target)
+            if _hash(target.read_bytes()) != _hash(candidate.proposed_content.encode("utf-8")):
+                raise RuntimeError("Installed source verification failed")
+            ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
+        except Exception:
+            if backup.exists():
+                backup.replace(target)
+            raise
         finally:
             temporary.unlink(missing_ok=True)
         self.candidate = None

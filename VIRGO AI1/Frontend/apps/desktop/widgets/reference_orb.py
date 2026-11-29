@@ -5,9 +5,9 @@ from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QRectF, QTimer, QUrl, QThread, Signal, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QRadialGradient
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 
 def orb_mode(state: str) -> str:
@@ -71,8 +71,41 @@ class _LoopLoader(QThread):
 
 
 class ReferenceOrbWidget(QWidget):
+    double_clicked = Signal()
+
+    def mousePressEvent(self, event):
+        if self.isWindow() and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            point = event.globalPosition().toPoint()
+            area = (QApplication.screenAt(point) or self.screen()).availableGeometry()
+            target = point - self._drag_offset
+            self.move(max(area.left(), min(target.x(), area.right() - self.width() + 1)),
+                      max(area.top(), min(target.y(), area.bottom() - self.height() + 1)))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._drag_offset is not None:
+            self._drag_offset = None
+            if self.isWindow():
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        self.double_clicked.emit()
+        event.accept()
+
     def __init__(self):
         super().__init__()
+        self._drag_offset = None
         # Small orb loops use CPU decoding; keep scarce VRAM for local inference.
         os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
         os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
@@ -210,11 +243,23 @@ class ReferenceOrbWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#000000"))
+        if not self.isWindow():
+            painter.fillRect(self.rect(), QColor("#101010"))
+        else:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.fillRect(self.rect(), QColor(0, 0, 0, 0))
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         size = min(self.width(), self.height()) * (0.97 + self._level * 0.025)
         target = QRectF(
             (self.width() - size) / 2, (self.height() - size) / 2, size, size
         )
+        # The supplied animation has opaque black square corners. Clip those
+        # corners so the original orb sits naturally on Virgo's chat surface.
+        circle = QPainterPath()
+        inset = size * 0.05
+        circle.addEllipse(target.adjusted(inset, inset, -inset, -inset))
+        painter.save()
+        painter.setClipPath(circle)
         if not self._previous.isNull() and not self._reduced:
             painter.drawImage(target, self._previous)
             painter.setOpacity(
@@ -223,6 +268,7 @@ class ReferenceOrbWidget(QWidget):
                 else min(1, (monotonic() - self._fade_started) / 0.24)
             )
         painter.drawImage(target, self._frame)
+        painter.restore()
         painter.setOpacity(1)
         if self._level > 0.015:
             glow = QRadialGradient(target.center(), size * 0.46)
@@ -232,6 +278,10 @@ class ReferenceOrbWidget(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self.isWindow():
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+            self.setAutoFillBackground(False)
         if not self._reduced:
             self._play_mode()
 

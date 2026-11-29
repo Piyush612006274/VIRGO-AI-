@@ -2,8 +2,9 @@
 
 import re
 from collections.abc import Iterable
+from math import ceil
 
-from PySide6.QtCore import Qt, QTimer, QSize, QSettings
+from PySide6.QtCore import Qt, QTimer, QSize, QSettings, QPoint, QObject, QEvent
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import (
     QKeySequence,
@@ -18,10 +19,12 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
     QTextCursor,
+    QTextDocument,
+    QTextOption,
     QTextCharFormat,
     QSyntaxHighlighter,
 )
-from PySide6.QtCore import QRegularExpression
+from PySide6.QtCore import QRegularExpression, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -78,6 +81,253 @@ class _CodeHighlighter(QSyntaxHighlighter):
                 self.setFormat(result.capturedStart(), result.capturedLength(), fmt)
 
 
+class _MessageText(QTextBrowser):
+    """Lay out message text against the current viewport and block resource loading."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("messageMarkdown")
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self._measure)
+
+    def loadResource(self, resource_type, name):
+        return None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._measure()
+
+    def _measure(self, *_):
+        document = self.document()
+        width = max(1, self.viewport().width())
+        if document.textWidth() != width:
+            document.setTextWidth(width)
+        height = max(self.fontMetrics().height(), ceil(document.size().height()))
+        if height != self.maximumHeight():
+            self.setFixedHeight(max(1, height))
+
+
+class _ConversationSelection(QObject):
+    """Coordinate selections across the text documents in visible message order."""
+
+    def __init__(self, conversation):
+        super().__init__(conversation)
+        self.conversation = conversation
+        self.anchor = None
+        self.end = None
+        self.dragging = False
+        self.global_position = QPoint()
+        self.timer = QTimer(self)
+        self.timer.setInterval(35)
+        self.timer.timeout.connect(self._auto_scroll)
+        QApplication.instance().installEventFilter(self)
+
+    def _parts(self):
+        parts = []
+        for bubble in self.conversation._message_bubbles:
+            for index in range(bubble.content.count()):
+                widget = bubble.content.itemAt(index).widget()
+                if isinstance(widget, (_MessageText, QPlainTextEdit)):
+                    parts.append((bubble, widget))
+        return parts
+
+    def _hit(self, global_position):
+        parts = self._parts()
+        if not parts:
+            return None
+        def distance(item):
+            point = item[1].viewport().mapFromGlobal(global_position)
+            viewport = item[1].viewport()
+            dy = max(0, -point.y(), point.y() - viewport.height())
+            return dy
+        bubble, widget = min(parts, key=distance)
+        point = widget.viewport().mapFromGlobal(global_position)
+        point.setY(max(0, min(point.y(), widget.viewport().height() - 1)))
+        return bubble, widget, widget.cursorForPosition(point).position()
+
+    def _apply(self):
+        parts = self._parts()
+        if not self.anchor or not self.end:
+            return
+        widgets = [widget for _, widget in parts]
+        if self.anchor[1] not in widgets or self.end[1] not in widgets:
+            self.clear()
+            return
+        a = (widgets.index(self.anchor[1]), self.anchor[2])
+        b = (widgets.index(self.end[1]), self.end[2])
+        low, high = sorted((a, b))
+        for i, (_, widget) in enumerate(parts):
+            cursor = widget.textCursor()
+            cursor.clearSelection()
+            if low[0] <= i <= high[0]:
+                start = low[1] if i == low[0] else 0
+                stop = high[1] if i == high[0] else widget.document().characterCount() - 1
+                cursor.setPosition(start)
+                cursor.setPosition(stop, QTextCursor.MoveMode.KeepAnchor)
+            widget.setTextCursor(cursor)
+
+    def clear(self):
+        self.anchor = self.end = None
+        for _, widget in self._parts():
+            cursor = widget.textCursor()
+            cursor.clearSelection()
+            widget.setTextCursor(cursor)
+
+    def selected_text(self):
+        parts = self._parts()
+        if not self.anchor or not self.end:
+            return ""
+        widgets = [widget for _, widget in parts]
+        if self.anchor[1] not in widgets or self.end[1] not in widgets:
+            return ""
+        low, high = sorted(((widgets.index(self.anchor[1]), self.anchor[2]),
+                            (widgets.index(self.end[1]), self.end[2])))
+        result = []
+        previous = None
+        for index in range(low[0], high[0] + 1):
+            bubble, widget = parts[index]
+            cursor = QTextCursor(widget.document())
+            cursor.setPosition(low[1] if index == low[0] else 0)
+            cursor.setPosition(high[1] if index == high[0] else widget.document().characterCount() - 1,
+                               QTextCursor.MoveMode.KeepAnchor)
+            value = cursor.selectedText().replace("\u2029", "\n").replace("\u2028", "\n")
+            if previous is not None:
+                result.append("\n\n" if previous is not bubble else "\n")
+            result.append(value)
+            previous = bubble
+        return "".join(result)
+
+    def select_all(self):
+        parts = self._parts()
+        if parts:
+            self.anchor = (*parts[0], 0)
+            self.end = (*parts[-1], parts[-1][1].document().characterCount() - 1)
+            self._apply()
+
+    def _auto_scroll(self):
+        viewport = self.conversation.chat_scroll.viewport()
+        y = viewport.mapFromGlobal(self.global_position).y()
+        bar = self.conversation.chat_scroll.verticalScrollBar()
+        if y < 24:
+            bar.setValue(bar.value() - 20)
+        elif y > viewport.height() - 24:
+            bar.setValue(bar.value() + 20)
+        self.end = self._hit(self.global_position)
+        self._apply()
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+                        QEvent.Type.MouseButtonRelease, QEvent.Type.KeyPress):
+            return False
+        if kind == QEvent.Type.MouseMove and not self.dragging:
+            return False
+        parts = self._parts()
+        targets = [widget.viewport() for _, widget in parts]
+        if kind == QEvent.Type.MouseButtonPress and watched in targets:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.clear()
+                self.anchor = self.end = self._hit(event.globalPosition().toPoint())
+                self.dragging = True
+                self.global_position = event.globalPosition().toPoint()
+                self.timer.start()
+                watched.parentWidget().setFocus()
+                return True
+            if event.button() == Qt.MouseButton.RightButton:
+                menu = QMenu(self.conversation)
+                copy = menu.addAction("Copy")
+                copy.setEnabled(bool(self.selected_text()))
+                copy.triggered.connect(lambda: QApplication.clipboard().setText(self.selected_text()))
+                menu.addAction("Select All", self.select_all)
+                menu.exec(event.globalPosition().toPoint())
+                return True
+        if self.dragging and kind == QEvent.Type.MouseMove:
+            self.global_position = event.globalPosition().toPoint()
+            self.end = self._hit(self.global_position)
+            self._apply()
+            return True
+        if self.dragging and kind == QEvent.Type.MouseButtonRelease:
+            self.dragging = False
+            self.timer.stop()
+            return True
+        if kind == QEvent.Type.KeyPress and any(
+            watched is widget or watched is widget.viewport() for _, widget in parts
+        ):
+            if event.matches(QKeySequence.StandardKey.Copy):
+                text = self.selected_text()
+                if text:
+                    QApplication.clipboard().setText(text)
+                return True
+            if event.matches(QKeySequence.StandardKey.SelectAll):
+                self.select_all()
+                return True
+        return False
+
+
+class _ComposerInput(QPlainTextEdit):
+    returnPressed = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAccessibleName("Message")
+        self.setTabChangesFocus(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.textChanged.connect(self._fit)
+        self._fit()
+
+    def text(self):
+        return self.toPlainText()
+
+    def setText(self, text):
+        self.setPlainText(text)
+        self.moveCursor(QTextCursor.MoveOperation.End)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        line_height = self.fontMetrics().lineSpacing()
+        rows = min(6, max(1, int(self.document().size().height())))
+        self.setFixedHeight(rows * line_height + 14)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.returnPressed.emit()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+
+class _MessageRow(QWidget):
+    def __init__(self, bubble):
+        super().__init__()
+        self.bubble = bubble
+        self.user = bubble.role.casefold() == "user"
+        self.setObjectName("messageRow")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        if self.user:
+            layout.addStretch(1)
+        layout.addWidget(bubble, 0 if self.user else 1)
+
+    def resizeEvent(self, event):
+        if self.user:
+            metrics = self.bubble.fontMetrics()
+            ideal = max((metrics.horizontalAdvance(line) for line in self.bubble.text.splitlines()), default=0)
+            self.bubble.setFixedWidth(min(max(1, int(event.size().width() * 0.82)), max(58, ideal + 28)))
+        super().resizeEvent(event)
+
+
 class _MessageBubble(QFrame):
     """One selectable, copyable Markdown message and its optional code blocks."""
 
@@ -88,36 +338,62 @@ class _MessageBubble(QFrame):
         self.role = role
         self.text = text
         self.setObjectName("userMessage" if role.casefold() == "user" else "assistantMessage")
-        self.setMaximumWidth(1050)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 12, 16, 12)
-        outer.setSpacing(8)
-        header = QHBoxLayout()
-        self.speaker = QLabel(role)
-        self.speaker.setObjectName("messageSpeaker")
+        user = role.casefold() == "user"
+        outer.setContentsMargins(12 if user else 0, 8, 12 if user else 0, 8)
+        outer.setSpacing(4)
         self.copy_button = QPushButton("Copy")
         self.copy_button.setObjectName("copyMessage")
         self.copy_button.setAccessibleName(f"Copy {role} message")
         self.copy_button.clicked.connect(lambda: QApplication.clipboard().setText(self.text))
-        header.addWidget(self.speaker)
-        header.addStretch(1)
-        header.addWidget(self.copy_button)
-        outer.addLayout(header)
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(45)
+        self._render_timer.timeout.connect(self._render)
         self.content = QVBoxLayout()
         self.content.setContentsMargins(0, 0, 0, 0)
         self.content.setSpacing(7)
         outer.addLayout(self.content)
+        if user:
+            self.copy_button.hide()
+        else:
+            outer.addWidget(self.copy_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self._code_highlighters = []
         self.set_message(text)
 
-    def set_message(self, text: str) -> None:
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        menu.addAction("Copy message", self.copy_button.click)
+        menu.exec(event.globalPos())
+
+    def set_message(self, text: str, *, streaming: bool = False) -> None:
         self.text = text
+        if streaming:
+            if not self._render_timer.isActive():
+                self._render_timer.start()
+        else:
+            self._render_timer.stop()
+            self._render()
+
+    def _render(self) -> None:
+        text = self.text
+        if self.role.casefold() == "user" or not self._fenced_code.search(text):
+            item = self.content.itemAt(0)
+            view = item.widget() if self.content.count() == 1 else None
+            if isinstance(view, _MessageText):
+                self._set_body(view, text)
+                return
         while self.content.count():
             item = self.content.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
         self._code_highlighters.clear()
+        if self.role.casefold() == "user":
+            self._add_markdown(text)
+            return
         cursor = 0
         for match in self._fenced_code.finditer(text):
             self._add_markdown(text[cursor:match.start()])
@@ -125,11 +401,16 @@ class _MessageBubble(QFrame):
             code.setObjectName("messageCode")
             code.setReadOnly(True)
             code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-            code.setPlainText(match.group(2).rstrip("\n"))
+            source = match.group(2)
+            code.setPlainText(source.removesuffix("\n"))
+            copy = QPushButton("Copy code")
+            copy.setObjectName("copyMessage")
+            copy.clicked.connect(lambda checked=False, source=source: QApplication.clipboard().setText(source))
+            self.content.addWidget(copy, alignment=Qt.AlignmentFlag.AlignRight)
             self._code_highlighters.append(
                 _CodeHighlighter(code.document(), match.group(1).lower())
             )
-            code.setMinimumHeight(min(340, max(42, code.blockCount() * 20 + 14)))
+            code.setFixedHeight(min(340, max(54, code.blockCount() * 22 + 28)))
             self.content.addWidget(code)
             cursor = match.end()
         self._add_markdown(text[cursor:])
@@ -139,19 +420,18 @@ class _MessageBubble(QFrame):
     def _add_markdown(self, text: str) -> None:
         if not text.strip():
             return
-        view = QTextBrowser()
-        view.setObjectName("messageMarkdown")
-        view.setReadOnly(True)
-        view.setOpenLinks(False)
-        view.setOpenExternalLinks(False)
-        view.setFrameShape(QFrame.Shape.NoFrame)
-        view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        view.document().documentLayout().documentSizeChanged.connect(
-            lambda size: view.setFixedHeight(max(32, int(size.height()) + 8))
-        )
-        view.setMarkdown(text)
+        view = _MessageText()
+        self._set_body(view, text)
         self.content.addWidget(view)
+
+    def _set_body(self, view, text):
+        if self.role.casefold() == "user":
+            view.setPlainText(text)
+        else:
+            features = (QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                        | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+            view.document().setMarkdown(text, features)
+        view._measure()
 
 
 class _LabeledView(QWidget):
@@ -271,13 +551,15 @@ class ConversationView(QWidget):
         self._streaming_text = ""
         self._streaming_bubble: _MessageBubble | None = None
         self._message_bubbles: list[_MessageBubble] = []
-        self.text_input = QLineEdit(self)
+        self._selection = _ConversationSelection(self)
+        self.text_input = _ComposerInput(self)
         self.text_input.setObjectName("conversationInput")
-        self.text_input.setPlaceholderText("Type a message or speak...")
+        self.text_input.setPlaceholderText("Message Virgo")
         self.send = QPushButton("", self)
         self.send.setIcon(_dashboard_icon("M3 10 21 3 14 21 11 13 3 10 M11 13 21 3", "#080808"))
         self.send.setObjectName("sendButton")
         self.send.setAccessibleName("Send message")
+        self.send.setToolTip("Send message (Enter)")
         self.stop = QPushButton("", self)
         self.stop.setIcon(_dashboard_icon("M6 6H18V18H6Z"))
         self.stop.setAccessibleName("Interrupt response")
@@ -293,6 +575,8 @@ class ConversationView(QWidget):
         self.end_voice.setToolTip("Start or end live voice")
         self.reduced_motion = QCheckBox("Reduced motion", self)
         self.core = ReferenceOrbWidget()
+        self.core.double_clicked.connect(self.toggle_orb_fullscreen)
+        self._orb_expanded = False
         self.core.setFixedSize(220, 220)
         self.reduced_motion.toggled.connect(self.core.set_reduced_motion)
         self.voice_state = QLabel("Ready", self)
@@ -316,20 +600,22 @@ class ConversationView(QWidget):
         root.setSpacing(0)
         self.sidebar = QFrame()
         self.sidebar.setObjectName("listeningSidebar")
-        self.sidebar.setFixedWidth(300)
+        self.sidebar.setFixedWidth(252)
+        self.sidebar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         side = QVBoxLayout(self.sidebar)
-        side.setContentsMargins(22, 22, 22, 22)
-        side.setSpacing(8)
-        brand = QLabel("Virgo AI   v2.0")
+        side.setContentsMargins(14, 14, 14, 14)
+        side.setSpacing(3)
+        brand = QLabel("Virgo")
         brand.setObjectName("listeningBrand")
         side.addWidget(brand)
-        side.addSpacing(26)
+        side.addSpacing(12)
         self.new_chat = QPushButton("+   New chat")
         self.new_chat.setObjectName("sideNav")
         side.addWidget(self.new_chat)
         self.nav_buttons = {}
         for label, target, icon in (
             ("Chat", "Conversation", "M3 4h18v12H9l-6 4z"),
+            ("Projects", "Projects", "M3 5h8l2 2h8v13H3z"),
             ("Tasks", "Personal AI", "M3 3h18v18H3z M7 12l3 3 7-7"),
             ("Memory", "Learning", "M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5"),
             ("Tools", "Creation", "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
@@ -339,12 +625,13 @@ class ConversationView(QWidget):
         ):
             button = QPushButton(label)
             button.setIcon(_dashboard_icon(icon))
-            button.setIconSize(QSize(24, 24))
+            button.setIconSize(QSize(18, 18))
             button.setObjectName("sideNav")
             button.setProperty("active", target == "Conversation")
             button.setAccessibleName(f"Open {label}")
             descriptions = {
                 "Chat": "Ask Virgo questions or continue a conversation.",
+                "Projects": "Group chats and project instructions.",
                 "Tasks": "See what Virgo is working on.",
                 "Memory": "Manage what Virgo remembers.",
                 "Tools": "Connect and manage Virgo's abilities.",
@@ -355,11 +642,13 @@ class ConversationView(QWidget):
             button.setToolTip(descriptions[label])
             self.nav_buttons[label] = (button, target)
             side.addWidget(button)
-        side.addSpacing(18)
+        for label in ("Memory", "Cybersecurity", "Workspace"):
+            self.nav_buttons[label][0].hide()
+        side.addSpacing(8)
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
         side.addWidget(divider)
-        side.addWidget(QLabel("Today"))
+        side.addWidget(QLabel("Recent"))
         self.recent = QListWidget()
         self.recent.setObjectName("recentSessions")
         self.recent.setMaximumHeight(160)
@@ -368,7 +657,7 @@ class ConversationView(QWidget):
         self.view_all.setObjectName("plainButton")
         side.addWidget(self.view_all)
         side.addStretch(1)
-        self.profile = QPushButton("Piyush\nLocal profile")
+        self.profile = QPushButton("Piyush")
         self.profile.setObjectName("profileButton")
         side.addWidget(self.profile)
 
@@ -376,13 +665,19 @@ class ConversationView(QWidget):
         main = QFrame()
         main.setObjectName("listeningMain")
         content = QVBoxLayout(main)
-        content.setContentsMargins(32, 18, 32, 28)
+        content.setContentsMargins(20, 10, 20, 14)
         header = QHBoxLayout()
-        self.collapse = QPushButton("<<")
+        self.collapse = QPushButton("‹")
+        self.collapse.setToolTip("Show or hide sidebar")
         self.collapse.setAccessibleName("Toggle navigation")
         self.collapse.setObjectName("iconButton")
         header.addWidget(self.collapse)
         header.addStretch(1)
+        self.copy_chat = QPushButton("Copy chat")
+        self.copy_chat.setAccessibleName("Copy entire conversation")
+        self.copy_chat.clicked.connect(self._copy_chat)
+        self.copy_chat.hide()
+        header.addWidget(self.copy_chat)
         self.model_label = QPushButton("Gemini")
         self.model_label.setObjectName("modelButton")
         header.addWidget(self.model_label)
@@ -393,6 +688,7 @@ class ConversationView(QWidget):
         header.addWidget(self.notifications)
         content.addLayout(header)
         self.body = QStackedWidget()
+        self.body.currentChanged.connect(lambda index: self.copy_chat.setVisible(index == 1))
         home = QWidget()
         home.setObjectName("listeningHome")
         home_layout = QVBoxLayout(home)
@@ -402,36 +698,41 @@ class ConversationView(QWidget):
         center.addWidget(self.core, alignment=Qt.AlignmentFlag.AlignHCenter)
         self.home_orb_layout = center
         center.addWidget(self.voice_state)
-        subtitle = QLabel("Voice  ·  Chat  ·  Tasks")
+        subtitle = QLabel("Ask anything or speak to Virgo")
         subtitle.setObjectName("listeningSubtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center.addWidget(subtitle)
-        center.addSpacing(24)
-        prompt = QLabel("<b>Virgo:</b> How can I help you today?")
+        center.addSpacing(6)
+        prompt = QLabel("How can I help you today?")
         prompt.setObjectName("listeningPrompt")
         prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        prompt.setMinimumWidth(570)
+        prompt.setWordWrap(True)
+        prompt.setMaximumWidth(720)
         center.addWidget(prompt)
         home_layout.addLayout(center)
-        home_layout.addSpacing(36)
-        actions = QGridLayout()
-        actions.setContentsMargins(12, 0, 12, 0)
-        actions.setSpacing(12)
+        home_layout.addSpacing(22)
+        actions_panel = QWidget()
+        actions_panel.setMaximumWidth(860)
+        actions = QGridLayout(actions_panel)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
         self.quick_actions = {}
         for index, (icon, title, detail, target) in enumerate((("M8 5 2 12 8 19 M16 5l6 7-6 7 M14 3l-4 18", "Write or Fix Code", "Write, fix, explain", "Creation"),
                                             ("M4 4h16v13H4z M4 17l-3 4h22l-3-4", "Desktop Control", "Open apps, manage", "Personal AI"),
-                                            ("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 4-6 16 0 20 6-4 6-16 0-20", "Browse the Web", "Search, research", "Personal AI"),
+                                            ("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 4-6 16 0 20 6-4 6-16 0-20", "Browse the Web", "Search without changing your browser tab", "Web Search"),
                                             ("M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5", "Plan & Manage", "Tasks, notes, reminders", "Personal AI"),
                                             ("M12 3 20 6v5c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6z M9 12l2 2 4-4", "Check Security", "Review an authorized project", "Security"),
                                             ("M12 3v18 M3 12h18 M5 5l14 14 M19 5 5 19", "Improve Virgo", "Review a safe code change", "Learning")), 1):
-            button = QPushButton(f"{title.replace(chr(38), chr(38) * 2)}\n{detail}")
+            button = QPushButton(title.replace(chr(38), chr(38) * 2))
             button.setIcon(_dashboard_icon(icon))
-            button.setIconSize(QSize(28, 28))
+            button.setIconSize(QSize(18, 18))
             button.setObjectName("quickAction")
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.setToolTip(detail)
             button.setAccessibleName(title)
             self.quick_actions[title] = (button, target)
             actions.addWidget(button, (index - 1) // 3, (index - 1) % 3)
-        home_layout.addLayout(actions)
+        home_layout.addWidget(actions_panel, alignment=Qt.AlignmentFlag.AlignHCenter)
         home_layout.addStretch(2)
         self.chat_scroll = QScrollArea()
         self.chat_scroll.setObjectName("chatHistory")
@@ -449,25 +750,57 @@ class ConversationView(QWidget):
             self._chat_scroll_value_changed
         )
         self.chat_content = QWidget()
-        self.chat_message_layout = QVBoxLayout(self.chat_content)
-        self.chat_message_layout.setContentsMargins(18, 16, 18, 16)
-        self.chat_message_layout.setSpacing(14)
+        reading_column = QWidget()
+        reading_column.setObjectName("readingColumn")
+        reading_column.setMaximumWidth(812)
+        reading_column.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        columns = QHBoxLayout(self.chat_content)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(0)
+        columns.addStretch(1)
+        columns.addWidget(reading_column, 100)
+        columns.addStretch(1)
+        self.chat_message_layout = QVBoxLayout(reading_column)
+        self.chat_message_layout.setContentsMargins(0, 20, 0, 20)
+        self.chat_message_layout.setSpacing(18)
         self.chat_message_layout.addStretch(1)
         self.chat_scroll.setWidget(self.chat_content)
+        self.chat_scroll.viewport().setObjectName("chatViewport")
+        self.chat_content.setObjectName("chatContent")
+        self.chat_content.setAutoFillBackground(True)
         self.chat_page = QWidget()
+        self.chat_page.setObjectName("chatPage")
         chat_layout = QVBoxLayout(self.chat_page)
         chat_layout.setContentsMargins(0, 0, 0, 0)
         chat_layout.setSpacing(0)
-        chat_layout.addWidget(self.chat_scroll, 1)
-        self.chat_orb_row = QWidget(self.chat_page)
-        self.chat_orb_row.setObjectName("chatOrbRow")
-        self.chat_orb_row.setFixedHeight(172)
-        chat_orb_layout = QVBoxLayout(self.chat_orb_row)
-        chat_orb_layout.setContentsMargins(0, 0, 0, 0)
-        chat_orb_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        chat_orb_layout.addWidget(self.core, alignment=Qt.AlignmentFlag.AlignCenter)
-        chat_layout.addWidget(self.chat_orb_row)
-        self.body.addWidget(home)
+        self.chat_display = QStackedWidget(self.chat_page)
+        self.chat_display.setObjectName("chatDisplay")
+        self.chat_display.addWidget(self.chat_scroll)
+        self.jump_to_latest = QPushButton("Jump to latest")
+        self.jump_to_latest.setObjectName("modelButton")
+        self.jump_to_latest.clicked.connect(self.scroll_to_bottom)
+        self.jump_to_latest.hide()
+        self.chat_display.currentChanged.connect(self._update_jump_button)
+        self.expanded_orb_page = QWidget(self.chat_page)
+        self.expanded_orb_page.setObjectName("expandedOrbPage")
+        self.expanded_orb_page.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.expanded_orb_page.setStyleSheet(
+            "QWidget#expandedOrbPage { background: transparent; }"
+        )
+        self.expanded_orb_layout = QVBoxLayout(self.expanded_orb_page)
+        self.expanded_orb_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.chat_display.addWidget(self.expanded_orb_page)
+        chat_layout.addWidget(self.chat_display, 1)
+        chat_layout.addWidget(self.jump_to_latest, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self._floating_position = None
+        home_scroll = QScrollArea()
+        home_scroll.setWidgetResizable(True)
+        home_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        home_scroll.setWidget(home)
+        self.body.addWidget(home_scroll)
+        self.action_grid = actions
         self.body.addWidget(self.chat_page)
         self.body.currentChanged.connect(self._place_orb)
         self._place_orb(self.body.currentIndex())
@@ -476,7 +809,7 @@ class ConversationView(QWidget):
         composer_frame = QFrame()
         composer_frame.setObjectName("messageComposer")
         composer = QHBoxLayout(composer_frame)
-        composer.setContentsMargins(10, 7, 10, 7)
+        composer.setContentsMargins(7, 5, 7, 5)
         self.attach = QPushButton("+")
         self.attach.setObjectName("composerIcon")
         self.attach.setAccessibleName("Open creation tools")
@@ -490,16 +823,85 @@ class ConversationView(QWidget):
         keyboard.setIcon(_dashboard_icon("M2 5h20v14H2z M5 9h2 M9 9h2 M13 9h2 M17 9h2 M6 14h12"))
         keyboard.setAccessibleName("Focus message field")
         keyboard.clicked.connect(self.text_input.setFocus)
-        composer.addWidget(keyboard)
+        keyboard.hide()
         panel = QPushButton()
         panel.setIcon(_dashboard_icon("M3 3h18v18H3z M14 3v18"))
         panel.setAccessibleName("Toggle conversation panel")
         panel.clicked.connect(lambda: self.body.setCurrentIndex(1 - self.body.currentIndex()))
         composer.addWidget(panel)
         composer.addWidget(self.send)
-        content.addWidget(composer_frame)
+        composer_row = QHBoxLayout()
+        composer_row.addStretch(1)
+        composer_frame.setMaximumWidth(820)
+        composer_row.addWidget(composer_frame, 100)
+        composer_row.addStretch(1)
+        content.addLayout(composer_row)
         root.addWidget(main, 1)
 
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "action_grid"):
+            columns = 3 if self.width() >= 760 else 2 if self.width() >= 480 else 1
+            if columns != getattr(self, "_action_columns", None):
+                self._action_columns = columns
+                for index, (button, _) in enumerate(self.quick_actions.values()):
+                    self.action_grid.removeWidget(button)
+                    self.action_grid.addWidget(button, index // columns, index % columns)
+            self._size_orb()
+
+    def _size_orb(self):
+        if self._orb_expanded:
+            available = self.chat_display.height() or self.height() - 150
+            diameter = min(300, max(200, int(min(self.width() * 0.36, available * 0.54))))
+            self.core.setFixedSize(diameter, diameter)
+            return
+        compact = self.height() < 700
+        chat = self.body.currentIndex() == 1
+        diameter = 84 if chat else (104 if compact else 138)
+        self.core.setFixedSize(diameter, diameter)
+
+    def _show_floating_orb(self):
+        flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
+                 Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.core.setParent(self, flags)
+        self.core.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.core.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.core.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.core.setToolTip("Drag to move · Double-click to expand")
+        self._size_orb()
+        position = self._floating_position
+        if position is None or QApplication.screenAt(position + self.core.rect().center()) is None:
+            position = self.mapToGlobal(QPoint(max(0, self.width() - 108), max(0, self.height() - 175)))
+        self.core.move(position)
+        self.core.setVisible(self.isVisible())
+
+    def hideEvent(self, event):
+        if self.core.isWindow():
+            self.core.hide()
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.body.currentIndex() == 1 and self.core.isWindow():
+            self.core.show()
+
+    def toggle_orb_fullscreen(self) -> None:
+        if self._orb_expanded:
+            self._orb_expanded = False
+            self.expanded_orb_layout.removeWidget(self.core)
+            self.chat_display.setCurrentIndex(0)
+            self._show_floating_orb()
+            return
+        self.body.setCurrentIndex(1)
+        self._floating_position = self.core.pos()
+        self.core.setParent(self.expanded_orb_page, Qt.WindowType.Widget)
+        self.core.unsetCursor()
+        self.expanded_orb_layout.addWidget(self.core, alignment=Qt.AlignmentFlag.AlignCenter)
+        self._orb_expanded = True
+        self.chat_display.setCurrentIndex(1)
+        self._size_orb()
+        self.core.show()
 
     def _show_chat(self) -> None:
         self.body.setCurrentIndex(1)
@@ -507,18 +909,18 @@ class ConversationView(QWidget):
     def _place_orb(self, page_index: int) -> None:
         if page_index == 1:
             self.home_orb_layout.removeWidget(self.core)
-            self.core.setFixedSize(160, 160)
-            self.chat_orb_row.layout().addWidget(
-                self.core, alignment=Qt.AlignmentFlag.AlignCenter
-            )
-            self.core.show()
-        else:
-            self.chat_orb_row.layout().removeWidget(self.core)
-            self.core.setFixedSize(220, 220)
-            self.home_orb_layout.insertWidget(
-                0, self.core, alignment=Qt.AlignmentFlag.AlignHCenter
-            )
-            self.core.show()
+            self._show_floating_orb()
+            return
+        if self.core.isWindow() and self.core.parentWidget() is self:
+            self._floating_position = self.core.pos()
+        self._orb_expanded = False
+        self.chat_display.setCurrentIndex(0)
+        self.core.setParent(self.home_orb_layout.parentWidget(), Qt.WindowType.Widget)
+        self.core.unsetCursor()
+        self.core.setToolTip("Double-click to expand")
+        self.home_orb_layout.insertWidget(0, self.core, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self._size_orb()
+        self.core.show()
 
     def _add_message_bubble(self, role: str, text: str) -> _MessageBubble:
         scroll = self.chat_scroll.verticalScrollBar()
@@ -526,30 +928,34 @@ class ConversationView(QWidget):
         self._chat_auto_follow = scroll.value() >= scroll.maximum() - 3
         if self.chat_message_layout.count():
             self.chat_message_layout.takeAt(self.chat_message_layout.count() - 1)
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
         bubble = _MessageBubble(role, text)
-        if role.casefold() == "user":
-            row_layout.addStretch(1)
-            row_layout.addWidget(bubble, 4)
-        else:
-            row_layout.addWidget(bubble, 4)
-            row_layout.addStretch(1)
-        self.chat_message_layout.addWidget(row)
+        self.chat_message_layout.addWidget(_MessageRow(bubble))
         self.chat_message_layout.addStretch(1)
         self._message_bubbles.append(bubble)
         self._show_chat()
         return bubble
 
+    def _copy_chat(self) -> None:
+        QApplication.clipboard().setText("\n\n".join(
+            f"{bubble.role}:\n{bubble.text}" for bubble in self._message_bubbles
+        ))
+
     def _clear_message_bubbles(self) -> None:
+        self._selection.clear()
         self._message_bubbles.clear()
         while self.chat_message_layout.count():
             item = self.chat_message_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
         self.chat_message_layout.addStretch(1)
+        self._chat_scroll_anchor = 0
+        self._chat_auto_follow = True
+        self._adjusting_chat_scroll = True
+        self.chat_scroll.verticalScrollBar().setValue(0)
+        self._adjusting_chat_scroll = False
+        self._update_jump_button()
 
     def _load_compat_history(self) -> None:
         if self._writing_transcript:
@@ -577,6 +983,7 @@ class ConversationView(QWidget):
         self._adjusting_chat_scroll = True
         scroll.setValue(scroll.maximum())
         self._adjusting_chat_scroll = False
+        self.jump_to_latest.hide()
 
     def _chat_scroll_range_changed(self, _minimum: int, maximum: int) -> None:
         scroll = self.chat_scroll.verticalScrollBar()
@@ -590,6 +997,12 @@ class ConversationView(QWidget):
         scroll = self.chat_scroll.verticalScrollBar()
         self._chat_scroll_anchor = value
         self._chat_auto_follow = value >= scroll.maximum() - 3
+        self._update_jump_button()
+
+    def _update_jump_button(self, *_):
+        self.jump_to_latest.setVisible(
+            self.chat_display.currentIndex() == 0 and not self._chat_auto_follow
+        )
 
     def set_model_readiness(self, models: Iterable[str]) -> None:
         values = tuple(models)
@@ -644,9 +1057,11 @@ class ConversationView(QWidget):
         self.transcript.insertPlainText(text)
         self._writing_transcript = False
         assert self._streaming_bubble is not None
-        self._streaming_bubble.set_message(self._streaming_text)
+        self._streaming_bubble.set_message(self._streaming_text, streaming=True)
 
     def set_busy(self, busy: bool) -> None:
+        if not busy and self._streaming_bubble is not None:
+            self._streaming_bubble.set_message(self._streaming_text)
         self.text_input.setEnabled(not busy and self._can_chat)
         self.send.setEnabled(not busy and self._can_chat)
         self.push_to_talk.setEnabled(not busy and self._can_ptt)
@@ -835,6 +1250,39 @@ class _CapabilitiesCard(QFrame):
         view_all = QLabel("View all capabilities  ›")
         view_all.setObjectName("viewAll")
         layout.addWidget(view_all)
+
+
+class ProjectsView(_LabeledView):
+    def __init__(self) -> None:
+        super().__init__("Projects", "Keep related chats and instructions together.")
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("New project name")
+        self.create = QPushButton("Create project")
+        create_row = QHBoxLayout()
+        create_row.addWidget(self.name, 1)
+        create_row.addWidget(self.create)
+        self.projects = QListWidget()
+        self.projects.setAccessibleName("Projects")
+        self.chats = QListWidget()
+        self.chats.setAccessibleName("Project chats")
+        lists = QHBoxLayout()
+        lists.addWidget(self.projects, 1)
+        lists.addWidget(self.chats, 2)
+        self.instructions = QTextEdit()
+        self.instructions.setPlaceholderText("Project instructions for Virgo")
+        self.instructions.setMaximumHeight(110)
+        self.save_instructions = QPushButton("Save instructions")
+        self.add_chat = QPushButton("Add current chat")
+        self.remove_chat = QPushButton("Remove selected chat")
+        buttons = QHBoxLayout()
+        for button in (self.add_chat, self.remove_chat, self.save_instructions):
+            buttons.addWidget(button)
+        self.status = QLabel("Choose or create a project.")
+        self.content_layout.addLayout(create_row)
+        self.content_layout.addLayout(lists, 1)
+        self.content_layout.addWidget(self.instructions)
+        self.content_layout.addLayout(buttons)
+        self.content_layout.addWidget(self.status)
 
 
 class SessionsView(_LabeledView):
@@ -1433,6 +1881,8 @@ class LearningView(_LabeledView):
         self.self_build_accept = QPushButton("I verified it — accept")
         self.self_build_reject = QPushButton("Reject candidate")
         self.self_build_forget = QPushButton("Delete capability memory")
+        self.self_build_auto_install = QCheckBox("Install tested changes automatically")
+        self.self_build_auto_install.setToolTip("For a requested source change, install after isolated tests pass.")
         self.self_build_accept.setEnabled(False)
         self.self_build_reject.setEnabled(False)
         self.self_build_prepare.setEnabled(False)
@@ -1446,8 +1896,13 @@ class LearningView(_LabeledView):
         self.self_build_report.setReadOnly(True)
         self.self_build_report.setMinimumHeight(130)
         self.content_layout.addLayout(build_controls)
+        self.content_layout.addWidget(self.self_build_auto_install)
         self.content_layout.addWidget(self.self_build_status)
         self.content_layout.addWidget(self.self_build_report)
+        self.train_conversation_slm = QPushButton("Train local SLM from chats and Gemini answers")
+        self.training_status = QLabel("Local SLM training: ready")
+        self.content_layout.addWidget(self.train_conversation_slm)
+        self.content_layout.addWidget(self.training_status)
         for field in self.findChildren(QLineEdit):
             field.setMinimumHeight(28)
         for button in self.findChildren(QPushButton):
@@ -1510,6 +1965,7 @@ class StageOneScreens(QWidget):
         "Home",
         "Onboarding",
         "Conversation",
+        "Projects",
         "Sessions",
         "Health",
         "Settings",
@@ -1526,6 +1982,7 @@ class StageOneScreens(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.onboarding = OnboardingView()
         self.conversation = ConversationView()
+        self.projects = ProjectsView()
         self.sessions = SessionsView()
         self.health = HealthView()
         self.settings = SettingsView()
@@ -1565,6 +2022,7 @@ class StageOneScreens(QWidget):
             (
                 self.onboarding,
                 self.conversation,
+                self.projects,
                 self.sessions,
                 self.health,
                 self.settings,
@@ -1591,7 +2049,10 @@ class StageOneScreens(QWidget):
         for button, target in self.conversation.nav_buttons.values():
             button.clicked.connect(lambda checked=False, name=target: self.select_screen(name))
         for button, target in self.conversation.quick_actions.values():
-            button.clicked.connect(lambda checked=False, name=target: self.select_screen(name))
+            if target == "Web Search":
+                button.clicked.connect(self.focus_web_search)
+            else:
+                button.clicked.connect(lambda checked=False, name=target: self.select_screen(name))
         self.conversation.view_all.clicked.connect(lambda: self.select_screen("Sessions"))
         self.conversation.attach.clicked.connect(lambda: self.select_screen("Creation"))
         self.conversation.model_label.clicked.connect(lambda: self.select_screen("Settings"))
@@ -1601,11 +2062,19 @@ class StageOneScreens(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.navigation.hide()
-        layout.addWidget(self.conversation.sidebar)
-        layout.addWidget(self.stack, 1)
+        layout.addWidget(self.conversation.sidebar, 1)
+        layout.addWidget(self.stack, 4)
         tools_menu = QMenu(self)
-        for label, page in (("Code & Build", "Creation"), ("Security workspace", "Security"),
-                            ("Permissions", "Permissions"), ("Diagnostics", "Diagnostics")):
+        for label, page in (
+            ("Search the web", "Conversation"),
+            ("Code & build", "Creation"),
+            ("Memory & learning", "Learning"),
+            ("Security", "Security"),
+            ("Conversation history", "Sessions"),
+            ("System health", "Health"),
+            ("Permissions", "Permissions"),
+            ("Diagnostics", "Diagnostics"),
+        ):
             tools_menu.addAction(label, lambda name=page: self.select_screen(name))
         self.conversation.nav_buttons["Tools"][0].setMenu(tools_menu)
         self.conversation.collapse.clicked.connect(self.toggle_sidebar)
@@ -1613,10 +2082,15 @@ class StageOneScreens(QWidget):
         self.sidebar_shortcut.activated.connect(self.toggle_sidebar)
         self.select_screen("Home")
 
+    def focus_web_search(self) -> None:
+        self.select_screen("Conversation")
+        self.conversation.text_input.setText("Search web for ")
+        self.conversation.text_input.setFocus()
+
     def toggle_sidebar(self) -> None:
         sidebar = self.conversation.sidebar
         sidebar.setHidden(not sidebar.isHidden())
-        self.conversation.collapse.setText(">>" if sidebar.isHidden() else "<<")
+        self.conversation.collapse.setText("›" if sidebar.isHidden() else "‹")
 
     def select_screen(self, name: str) -> None:
         if name not in self.SCREEN_NAMES:
