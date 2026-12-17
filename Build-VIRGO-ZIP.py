@@ -19,7 +19,6 @@ EXCLUDED_ASSETS = {
 def source_files():
     roots = [
         ROOT / "Launch-VIRGO.ps1",
-        ROOT / "Command.txt",
         ROOT / "VIRGO_PENDING_FUNCTIONS_DEADLINE.txt",
         ROOT / "Build-VIRGO-ZIP.py",
         ROOT / "VIRGO AI1" / "Backend" / "requirements.txt",
@@ -58,8 +57,7 @@ def main():
         names = archive.namelist()
         if any(name.endswith("/.env") or "/.venv/" in name or "/__pycache__/" in name for name in names):
             raise RuntimeError("ZIP contains an environment or cache file")
-        required = {f"{PACKAGE_NAME}/Command.txt",
-                    f"{PACKAGE_NAME}/VIRGO_PENDING_FUNCTIONS_DEADLINE.txt",
+        required = {f"{PACKAGE_NAME}/VIRGO_PENDING_FUNCTIONS_DEADLINE.txt",
                     f"{PACKAGE_NAME}/Launch-VIRGO.ps1",
                     f"{PACKAGE_NAME}/VIRGO AI1/Frontend/launch.py"}
         if not required.issubset(names):

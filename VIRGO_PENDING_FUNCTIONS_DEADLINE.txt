@@ -19,7 +19,9 @@ Pending Checks:
   desktop coordinates, observed scroll outcome validation, and visual grounding.
 
 UPGRADE ACTION PLAN & TECHNICAL SPECIFICATIONS:
-  A. Multi-Monitor Virtual Coordinate Support:
+  A. Voice Identification Missing:
+     - Note: Virgo currently cannot identify the specific person she is talking to solely based on voice characteristics.
+  B. Multi-Monitor Virtual Coordinate Support:
      - Target File: VIRGO AI1/Backend/virgo/capabilities/desktop/interactive.py
      - Upgrade: Remove 'gui.onScreen(x, y)' check which only validates the primary
        monitor. Replace with virtual screen bounding box calculation using Windows API
@@ -324,3 +326,17 @@ now create review candidates. The generative weights are upstream pretrained
 weights, not Virgo-trained weights. Real action-model improvement/activation
 remains unverified: only six legacy candidates were found, with no approved
 25-example dataset.
+
+SLM ROADMAP - STEP FOUR PENDING (2026-12-02)
+Verified: local adapter passed five held-out compact-button/footer fixtures. Targeted Jump to latest repair passed staged Python build, offscreen desktop regressions and full backend tests. Desktop Accept installed two test-copy files, and a simulated second-write failure restored the first.
+Remaining: from only a bug report, use the local SLM to diagnose a different real Virgo UI or session bug, generate the correct multi-file patch without expected edits, run staged regressions, and verify the resulting visible desktop behavior after approved installation in a test copy. Keep candidate adapters inactive until this passes.
+Step five started separately: offline chat, local knowledge and everyday tool workflows. Step four remains pending.
+
+SLM EVALUATION FIXTURE - DOWNLOADS WEBSITE (2026-12-02)
+Observed: Virgo wrote HTML, CSS, and JS into Public Downloads rather than the current user's Downloads. The browser searched for the local file address instead of opening it. JavaScript increments a cart count but does not track product line items.
+Expected: Resolve the signed-in user's Downloads known folder, create the named directory without overwrite, write the frontend assets, open the actual local file, and verify the mobile menu and cart before reporting success. On any failure, report the exact failed step.
+Use as a held-out or corrected training example. The observed failed action is not a target answer. No model training or activation performed for this record.
+Follow-up audit: the current user Downloads folder was eventually created but was empty. The earlier three assets remained in Public Downloads. Virgo claimed a new VS Code window opened; independent window enumeration found only the existing Virgo source workspace. Require a matching visible window and verified folder before reporting launch success.
+Follow-up pass: the current user Downloads folder now contains all three assets. Independent local Edge tests confirmed two product cards, benefits, adding two line items and total 25, and mobile menu open/close with external web requests blocked. Virgo itself was not observed completing browser verification. Preserve this as a verified SLM evaluation example.
+Premium website audit: Virgo first referenced missing PNGs and delivered no running animation; targeted follow-up produced three local SVG illustrations and fixed responsive navigation. Independent Edge checks on desktop and mobile loaded 3/3 images, ran the float animation, disabled it with reduced motion, verified navigation and two cart items totaling 25, and found no horizontal overflow. Use the observed failures and corrected result as SLM evaluation evidence, not as proof that Virgo self-verified or that the model trained.
+Photo tool audit: Virgo tool dispatcher downloaded and validated a real Pexels JPEG into a test project. Its relative path was applied to a copied storefront. Edge loaded the hero from disk with external requests blocked, rendered all 50 cards and passed Add to Cart. Keep this as an SLM evaluation example. Agent-driven desktop execution and model training on this workflow remain unverified.

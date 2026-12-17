@@ -42,13 +42,16 @@ QPushButton#iconButton, QPushButton#composerIcon { background: transparent; bord
 QPushButton#modelButton { background: transparent; border: 0; border-radius: 8px; padding: 6px 12px; color: #d5d5d5; font-size: 13px; }
 QLabel#orbState { background: transparent; color: #f7f7f8; font-size: 20px; font-weight: 600; }
 QWidget#chatOrbRow { background: #212121; }
-QWidget#chatPage, QStackedWidget#chatDisplay, QWidget#expandedOrbPage { background: transparent; }
+QWidget#chatPage, QStackedWidget#chatDisplay, QWidget#expandedOrbPage { background: #212121; }
+QPushButton#jumpToLatest { background: #303030; border: 1px solid #494949; border-radius: 14px; padding: 5px 14px; color: #ececec; }
+QPushButton#jumpToLatest:hover { background: #414141; }
 QLabel#listeningSubtitle { background: transparent; color: #9a9a9a; font-size: 13px; }
 QLabel#listeningPrompt { background: transparent; border: 0; padding: 4px; color: #ececec; font-size: 24px; font-weight: 600; }
 QPushButton#quickAction { background: #1c1c1c; border: 1px solid #303030; border-radius: 10px; color: #e5e5e5; text-align: left; padding: 8px 10px; font-size: 12px; min-height: 30px; }
 QPushButton#quickAction:hover { background: #222225; }
 QScrollArea#chatHistory { background: transparent; border: 0; }
 QScrollArea#chatHistory QWidget#chatViewport { background: #212121; }
+QScrollArea#chatHistory QScrollBar:vertical { background: #212121; }
 QWidget#chatContent, QWidget#readingColumn, QWidget#messageRow { background: #212121; }
 QScrollArea#chatHistory QScrollBar::handle:vertical { background: #555; }
 QScrollArea#chatHistory QScrollBar::add-page:vertical, QScrollArea#chatHistory QScrollBar::sub-page:vertical { background: transparent; }

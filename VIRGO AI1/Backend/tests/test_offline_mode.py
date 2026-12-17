@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 def test_gemini_live_default_and_mode_switch(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     window = VirgoMainWindow(
         AppSettings(data_directory=tmp_path),
         controller_factory=partial(DesktopApplicationController, auto_voice=False),

@@ -15,7 +15,7 @@ def configure():
         for line in secret.read_text(encoding="utf-8").splitlines():
             if line.strip() and not line.lstrip().startswith("#") and "=" in line:
                 key, value = line.split("=", 1)
-                os.environ.setdefault(key.strip(), value.strip())
+                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
     os.environ["VIRGO_DATA_DIRECTORY"] = str(ROOT / "Database")
     os.environ["VIRGO_TEACHER_DATA_DIR"] = str(ROOT / "Database" / "learning")
 
@@ -24,4 +24,8 @@ if __name__ == "__main__":
     configure()
     from apps.desktop.bootstrap import run
 
-    raise SystemExit(run())
+    auto_reload = "--auto-reload" in sys.argv
+    if auto_reload:
+        sys.argv.remove("--auto-reload")
+    roots = (ROOT / "Frontend" / "apps", ROOT / "Backend" / "virgo")
+    raise SystemExit(run(reload_roots=roots if auto_reload else ()))

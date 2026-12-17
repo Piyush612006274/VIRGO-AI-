@@ -75,7 +75,7 @@ class STTHealthCheck:
 class ModelRouterHealthCheck:
     """Health adapter for the configured model router."""
 
-    provider_name = "gemini-model-router"
+    provider_name = "local-model-router"
     component_type = ProviderComponentType.LLM
 
     def __init__(self, provider: LLMHealthProviderProtocol, *, selected_model: str | None = None) -> None:
@@ -92,9 +92,9 @@ class ModelRouterHealthCheck:
         selected_available = self._selected_model is None or self._selected_model in models
         status = ProviderHealthStatus.HEALTHY if selected_available and models else ProviderHealthStatus.DEGRADED
         message = (
-            "The configured Gemini model is ready"
+            "The configured local model is ready"
             if status is ProviderHealthStatus.HEALTHY
-            else "The configured Gemini model is unavailable"
+            else "The configured local model is unavailable"
         )
         return _result(
             self.provider_name,

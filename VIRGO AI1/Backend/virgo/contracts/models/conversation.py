@@ -119,7 +119,7 @@ class ConversationInput:
     def __post_init__(self) -> None:
         if not isinstance(self.text, str) or not self.text.strip():
             raise ValueError("text must not be empty")
-        object.__setattr__(self, "text", " ".join(self.text.split()))
+        object.__setattr__(self, "text", self.text.strip())
         if not isinstance(self.source, ConversationInputSource):
             raise ValueError("source must be a ConversationInputSource")
         if self.system_instruction is not None:

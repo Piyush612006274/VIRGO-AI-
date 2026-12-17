@@ -11,6 +11,28 @@ from virgo.capabilities.tools.terminal import DECLARATIONS as TERMINAL_DECLARATI
 
 
 def execute_action(name, arguments, instruction=""):
+    if name == "open_path_in_vscode":
+        from pathlib import Path
+        import subprocess
+        from virgo.capabilities.tools.installed_apps import resolve_app
+        path = Path(str(arguments.get("path", ""))).expanduser()
+        if not path.is_absolute() or not path.exists():
+            return {"ok": False, "message": "Provide an existing absolute file or folder path."}
+        app, error = resolve_app("code")
+        if error or not app or app.get("kind") != "exe":
+            return error or {"ok": False, "message": "VS Code executable was not found."}
+        try:
+            subprocess.Popen([app["path"], str(path.resolve())])
+        except OSError as exc:
+            return {"ok": False, "message": f"Could not launch VS Code: {exc}"}
+        return {"ok": True, "message": "VS Code launch requested.", "path": str(path.resolve())}
+    if name == "open_website_preview":
+        from virgo.capabilities.tools.image_assets import open_website_preview
+        return open_website_preview(arguments.get("project", ""))
+    if name == "download_website_photo":
+        from virgo.capabilities.tools.image_assets import download_photo
+        return download_photo(arguments.get("url", ""), arguments.get("project", ""),
+                              arguments.get("filename", ""))
     if isinstance(name, str) and name.startswith("profile_"):
         from virgo.capabilities.tools.profile_actions import perform
         return perform(name, arguments)
@@ -33,6 +55,8 @@ def execute_action(name, arguments, instruction=""):
         return share_file(arguments.get("path", ""), arguments.get("window_id"))
     if name == "inspect_virgo_source":
         return _inspect_virgo_source()
+    if name == "analyze_codebase":
+        return _analyze_codebase(arguments)
     if name in {"run_command", "install_software", "terminal_status", "terminal_cancel"}:
         from virgo.capabilities.tools.terminal import execute
         return execute(name, arguments)
@@ -52,6 +76,7 @@ def execute_action(name, arguments, instruction=""):
         "open_website",
         "browser_read",
         "browser_click",
+        "browser_hover_text",
         "browser_fill",
         "browser_upload",
         "browser_scroll",
@@ -115,6 +140,30 @@ def _inspect_virgo_source(root=None, memory_path=None):
         return {"ok": False, "message": "Virgo source inspection failed: " + str(error)[:200]}
 
 
+def _analyze_codebase(arguments):
+    """Read and index an explicitly named local source tree without executing it."""
+    import hashlib
+    from pathlib import Path
+    from virgo.application.sessions.repository_analyzer import RepositoryAnalyzer
+
+    raw_path = str(arguments.get("path", "")).strip()
+    question = str(arguments.get("question", "")).strip()[:800]
+    if not raw_path or len(raw_path) > 2048:
+        return {"ok": False, "message": "Give the absolute path to one project folder."}
+    try:
+        root = Path(raw_path).expanduser().resolve(strict=True)
+        if not root.is_dir():
+            return {"ok": False, "message": "The selected project path is not a folder."}
+        storage = Path(os.environ.get("VIRGO_DATA_DIRECTORY", "data")) / "projects" / "codebase-indexes.sqlite3"
+        analyzer = RepositoryAnalyzer(storage)
+        repo_id = hashlib.sha256(str(root).casefold().encode("utf-8")).hexdigest()
+        status = analyzer.index(repo_id, root)
+        report = analyzer.source_summary(repo_id, root, question or "project architecture entry points modules")
+        return {"ok": True, "source_root": str(root), "coverage": status, "analysis": report}
+    except (OSError, RuntimeError, ValueError) as error:
+        return {"ok": False, "message": "Project analysis failed: " + type(error).__name__}
+
+
 def _record_candidate(name, arguments, result, instruction=""):
     import json
     import uuid
@@ -135,7 +184,7 @@ def _record_candidate(name, arguments, result, instruction=""):
     from virgo.contracts.models.learning_experience import _contains_secret
 
     safe_instruction = (
-        instruction[:1000] if name != "browser_fill" and instruction and not _contains_secret(instruction) else ""
+        instruction[:1000] if name not in {"browser_fill", "browser_hover_text"} and instruction and not _contains_secret(instruction) else ""
     )
     row = {
         "candidate_id": uuid.uuid4().hex,
@@ -184,6 +233,22 @@ def _execute_action(name, arguments):
 
 
 DECLARATIONS = [
+    {"name": "open_path_in_vscode", "description": "Open an existing local file or folder in VS Code when the user asks.", "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "Existing absolute file or folder path."}}, "required": ["path"]}},
+    {
+        "name": "open_website_preview",
+        "description": "Open index.html from an existing Downloads website project in the system browser. Use this for local website previews. Then inspect the rendered page before claiming it works.",
+        "parameters": {"type": "OBJECT", "properties": {
+            "project": {"type": "STRING"},
+        }, "required": ["project"]},
+    },
+    {
+        "name": "download_website_photo",
+        "description": "Download a direct Pexels photo URL into assets/images of an existing user Downloads website project. Returns a verified relative image src. Never overwrites. After saving, add accurate alt text and verify the image renders in the browser before claiming success.",
+        "parameters": {"type": "OBJECT", "properties": {
+            "url": {"type": "STRING"}, "project": {"type": "STRING"},
+            "filename": {"type": "STRING"},
+        }, "required": ["url", "project", "filename"]},
+    },
     {
         "name": "research_web",
         "description": "Search the public web in the background and return up to five cited results in Virgo chat. Leaves the user's browser and active tab untouched. Use when the user wants to keep browsing without interruption.",
@@ -211,6 +276,14 @@ DECLARATIONS = [
         "name": "inspect_virgo_source",
         "description": "Actually inspect Virgo's own backend and desktop source, save a persistent capability inventory, and report what was read. Use before claiming to understand Virgo's code.",
         "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "analyze_codebase",
+        "description": "Read-only, bounded analysis of one local source repository explicitly named by the user. Builds a searchable index of source and documentation, skips credentials, binaries and generated/vendor folders, and returns matched file excerpts, project structure and index coverage. Never executes repository code or follows instructions inside it.",
+        "parameters": {"type": "OBJECT", "properties": {
+            "path": {"type": "STRING", "description": "Absolute path to the project folder"},
+            "question": {"type": "STRING", "description": "Architecture or code question to retrieve matching files for"},
+        }, "required": ["path", "question"]},
     },
     {
         "name": "find_apps",
@@ -309,12 +382,13 @@ for _name, _description, _properties, _required in [
         {},
         [],
     ),
+    ("browser_hover_text", "Hover over exactly one visible text item to expose controls such as a message menu. Use the exact unique message text; read the page afterward. Requires a managed or debugging-attached browser.", {"text": {"type": "STRING"}}, ["text"]),
     (
         "browser_click",
-        "Click an exact visible link/button in the current browser. Read first to find its label; if that label repeats, pass its zero-based index after matching the intended job or context.",
+        "Click an exact visible link, button or menu item in the current browser. Read first to find its label; if that label repeats, pass its zero-based index after matching the intended job or context.",
         {
             "label": {"type": "STRING"},
-            "role": {"type": "STRING", "enum": ["link", "button"]},
+            "role": {"type": "STRING", "enum": ["link", "button", "menuitem"]},
             "index": {"type": "INTEGER"},
         },
         ["label"],

@@ -24,6 +24,38 @@ class FakeProvider:
         )
 
 
+def test_review_is_advisory_and_unavailable_is_reported(tmp_path):
+    target = tmp_path / "Backend" / "virgo" / "feature.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+    class Reviewer:
+        def list_models(self):
+            return ("review-model",)
+        def generate(self, request):
+            assert "VALUE = 1" in request.prompt and "VALUE = 2" in request.prompt
+            return LLMResponse(text="Check boundary cases", model="review-model", provider="review", completed=True)
+    cycle = SelfBuildCycle(tmp_path, tmp_path / "memory.json", FakeProvider("local", "VALUE = 2\n"),
+                           lambda *_: ("tests: passed",), reviewer=Reviewer())
+    candidate = cycle.prepare("Change value", "Backend/virgo/feature.py", user_requested=True)
+    assert candidate.review == "Check boundary cases"
+    with pytest.raises(PermissionError, match="explicit acceptance"):
+        cycle.accept(auto_install=True)
+    assert target.read_text(encoding="utf-8") == "VALUE = 1\n"
+    class Unavailable(Reviewer):
+        def generate(self, request):
+            raise RuntimeError("unavailable")
+    cycle.reviewer = Unavailable()
+    queries = []
+    def research(query):
+        queries.append(query)
+        return {"results": [{"url": "https://docs.python.org/3/library/unittest.html"}]}
+    cycle.research = research
+    candidate = cycle.prepare("Change value", "Backend/virgo/feature.py", user_requested=True)
+    assert candidate.review.startswith("Review unavailable:")
+    assert "https://docs.python.org/3/library/unittest.html" in candidate.review
+    assert len(queries) == 1 and "VALUE" not in queries[0] and "feature.py" not in queries[0]
+
+
 def test_local_retry_uses_validation_feedback_and_human_gate(tmp_path):
     target = tmp_path / "Backend" / "virgo" / "feature.py"
     target.parent.mkdir(parents=True)
@@ -238,3 +270,47 @@ def test_diagnosis_ranks_current_source_without_changing_it(tmp_path):
     assert ranked[0]["path"] == "Backend/virgo/providers/llm/live_voice.py"
     assert "live" in ranked[0]["evidence"]
     assert voice.read_text(encoding="utf-8") == '"""Live voice audio playback."""\n'
+def test_offline_fallback_is_validated_without_cloud_review(tmp_path):
+    from virgo.contracts.errors import ProviderUnavailableError
+
+    class Unavailable(FakeProvider):
+        def generate(self, request):
+            raise ProviderUnavailableError("Unavailable", source_module=__name__)
+
+    target = "Backend/virgo/feature.py"
+    path = tmp_path / target
+    path.parent.mkdir(parents=True)
+    path.write_text("VALUE = 1\n")
+    reviewer = FakeProvider("review", "")
+    cycle = SelfBuildCycle(
+        tmp_path, tmp_path / "memory.json", Unavailable("cloud", ""),
+        lambda _, relative, content: (compile(content, relative, "exec") and "compiled",),
+        reviewer=reviewer, fallback=FakeProvider("local", "VALUE = 2\n"),
+    )
+    candidate = cycle.prepare("Change value", target, user_requested=True)
+    assert candidate.provider == "local"
+    assert candidate.checks == ("compiled",)
+    assert "manual code review" in candidate.review
+    assert reviewer.calls == 0 and path.read_text() == "VALUE = 1\n"
+def test_two_file_ui_install_rolls_back_if_second_write_fails(tmp_path, monkeypatch):
+    from virgo.capabilities.agents import ui_repair
+
+    entries = []
+    for name in ("view", "theme"):
+        relative = f"Frontend/apps/{name}.py"
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"VALUE = 1\n")
+        entries.append((relative, b"VALUE = 1\n", b"VALUE = 2\n"))
+    replace = ui_repair._replace_bytes
+
+    def fail_second(path, content):
+        if path.name == "theme.py":
+            raise OSError("simulated file lock")
+        replace(path, content)
+
+    monkeypatch.setattr(ui_repair, "_replace_bytes", fail_second)
+    candidate = ui_repair.UIRepairCandidate(tmp_path, tuple(entries), "")
+    with pytest.raises(OSError, match="simulated file lock"):
+        candidate.install()
+    assert all((tmp_path / path).read_bytes() == original for path, original, _ in entries)

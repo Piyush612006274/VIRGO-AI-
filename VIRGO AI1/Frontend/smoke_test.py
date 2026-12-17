@@ -1,4 +1,4 @@
-"""Live Gemini + real Qt conversation and database integration check."""
+"""Configured model + real Qt conversation and database integration check."""
 
 import os
 import json
@@ -16,25 +16,30 @@ from PySide6.QtCore import QTimer
 from apps.desktop.controller import DesktopApplicationController
 from apps.desktop.windows.main_window import VirgoMainWindow
 from virgo.infrastructure.config import AppSettings
-from virgo.providers.llm.gemini_provider import GeminiLLMProvider
+from virgo.providers.llm.virgo_slm_provider import VirgoSLMProvider
 from virgo.contracts.models import LLMRequest
 
-provider = GeminiLLMProvider()
-result = {"gemini_live_generation": False, "ui_chat": False, "voice_end": False,
-          "sqlite_created": False, "live_api_error": None}
+from virgo.providers.llm.gemini_provider import GeminiLLMProvider
+cloud = bool(os.getenv("GEMINI_API_KEY", "").strip())
+generation = "gemini_generation" if cloud else "local_generation"
+provider = GeminiLLMProvider() if cloud else VirgoSLMProvider(ROOT / "Database" / "models" / "virgo-slm")
+model = provider.model if cloud else provider.model_name
+result = {generation: False, "ui_chat": False, "voice_end": False,
+          "floating_quick_chat": False, "sqlite_created": False,
+          "live_api_error": None}
 try:
     assert provider.health_check()
     reply = provider.generate(
-        LLMRequest(prompt="Reply with only: Virgo connected", model=provider.model)
+        LLMRequest(prompt="Say hello briefly.", model=model, max_tokens=512)
     )
     assert reply.text.strip()
-    result["gemini_live_generation"] = True
+    result[generation] = True
 except Exception as error:
     result["live_api_error"] = f"{type(error).__name__}: {str(error)[:180]}"
     (ROOT / "Backend/live-test-results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result), flush=True)
     raise SystemExit(2)
-print("Live Gemini streaming generation passed", flush=True)
+print("Configured model generation passed", flush=True)
 app = QApplication([])
 test_directory = TemporaryDirectory(prefix="virgo-smoke-")
 from pathlib import Path
@@ -56,23 +61,33 @@ def poll():
     global sent, online_selected
     view = controller.screens.conversation
     if not online_selected and controller._configured_models:
-        controller.screens.settings.pipeline.setCurrentText("Gemini Live")
+        controller.screens.settings.pipeline.setCurrentText("Standard")
         online_selected = True
     if (
         not sent
         and view.send.isEnabled()
-        and provider.model in controller._configured_models
+        and model in controller._configured_models
     ):
-        # Select Gemini explicitly, then send through the actual UI signal.
-        controller.screens.settings.model.setCurrentText(provider.model)
+        assert controller.screens.settings.model.currentText() == model
+        if model.startswith("gemini-"):
+            assert view.model_label.text() == model
         controller.save_selected_settings()
-        view.text_input.setText("Hi Virgo, reply with one short Hinglish greeting.")
-        view.send.click()
+        view.floating_assistant.input.setPlainText(
+            "Who developed you?"
+        )
+        view.floating_assistant.submit()
         sent = True
     if sent and controller._active_correlation_id is None and view.send.isEnabled():
         text = view.transcript.toPlainText()
         if "Virgo:" in text and len(text.split("Virgo:")[-1].strip()) > 2:
-            result["ui_chat"] = True
+            result["ui_chat"] = text.count("Virgo:") == 1 and all(
+                bubble.text.strip() for bubble in view._message_bubbles
+            )
+            result["floating_quick_chat"] = (
+                bool(view.floating_assistant.preview.text())
+                and view.floating_assistant.preview.text()
+                != "Ready · Ask Virgo from anywhere"
+            )
             controller._voice_mode_enabled = True
             view.end_voice.click()
             result["voice_end"] = (
@@ -95,4 +110,7 @@ window.close()
 result["sqlite_created"] = (test_data / "sessions/virgo.sqlite3").exists()
 (ROOT / "Backend/live-test-results.json").write_text(json.dumps(result, indent=2))
 print(json.dumps(result), flush=True)
-assert all(result[key] for key in ("gemini_live_generation", "ui_chat", "voice_end", "sqlite_created")), "Live integration check failed"
+assert all(result[key] for key in (
+    generation, "ui_chat", "floating_quick_chat", "voice_end", "sqlite_created"
+)), "Live integration check failed"
+

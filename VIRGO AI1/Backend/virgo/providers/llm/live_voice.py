@@ -60,6 +60,7 @@ class AudioBuffer:
 
 
 class LiveVoice(QObject):
+    partial_transcript = Signal(str, str)
     transcript = Signal(str, str, bool)
     status = Signal(str)
     error = Signal(str)
@@ -79,6 +80,7 @@ class LiveVoice(QObject):
         self.ready = threading.Event()
         self.device_formats = None
         self._last_instruction = ""
+        self.speaker_muted = False
         self._disposed = False
 
     def _emit(self, signal, *args):
@@ -273,7 +275,7 @@ class LiveVoice(QObject):
                             return capture
 
                         def output_factory(rate, channels):
-                            return PlaybackAdapter(self.audio, rate, channels)
+                            return PlaybackAdapter(self.audio, rate, channels, lambda: self.speaker_muted)
 
                         async def send():
                             was_muted = False
@@ -376,6 +378,7 @@ class LiveVoice(QObject):
                                     ):
                                         if tr and tr.text:
                                             pending[role] += tr.text
+                                            self._emit(self.partial_transcript, role, pending[role])
                                     if content.model_turn:
                                         self._emit(self.status, "Speaking")
                                         for part in content.model_turn.parts:

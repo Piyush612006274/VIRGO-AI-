@@ -51,3 +51,32 @@ def test_visual_scroll_ignores_caret_but_detects_content():
     ImageDraw.Draw(content).rectangle((10, 10, 80, 40), fill="black")
     assert not desktop._visual_scroll_changed(before, caret)
     assert desktop._visual_scroll_changed(before, content)
+def test_voice_stream_reuses_bubble_and_keeps_status_out_of_text(app, tmp_path):
+    from functools import partial
+    from apps.desktop.controller import DesktopApplicationController
+    from apps.desktop.windows.main_window import VirgoMainWindow
+    from virgo.infrastructure.config import AppSettings
+
+    window = VirgoMainWindow(
+        AppSettings(data_directory=tmp_path),
+        controller_factory=partial(DesktopApplicationController, auto_voice=False),
+    )
+    try:
+        window.show()
+        controller = window.controller
+        view = controller.screens.conversation
+        controller._voice_mode_enabled = True
+        controller.live_voice.partial_transcript.emit("Virgo", "Live words")
+        bubble = view._message_bubbles[-1]
+        assert bubble.text == "Live words"
+        assert "Live words" not in view.transcript.toPlainText()
+        controller.live_voice.transcript.emit("Virgo", "Live words finished.", True)
+        assert view._message_bubbles[-1] is bubble
+        assert bubble.text == "Live words finished."
+        controller.live_voice.partial_transcript.emit("User", "Ruko")
+        controller.live_voice.transcript.emit("User", "Ruko", False)
+        assert view._message_bubbles[-1].text == "Ruko"
+        assert "[interrupted]" not in view.transcript.toPlainText()
+        assert "Live words finished." in view.transcript.toPlainText()
+    finally:
+        window.close()

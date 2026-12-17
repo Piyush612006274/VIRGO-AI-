@@ -1,0 +1,8 @@
+VIRGO portable build notes
+
+Build entry: packaging/virgo_exe/entry.py; onedir PyInstaller spec: Virgo.spec.
+The source launcher loads Backend/.env and writes to VIRGO AI1/Database. The executable deliberately does neither: it uses %LOCALAPPDATA%\VirgoAI\data and optionally loads %LOCALAPPDATA%\VirgoAI\config.env. Set GEMINI_API_KEY in that user-owned file for Gemini. Credentials and existing databases are not included.
+
+Included UI resources: apps/desktop/assets, including orb images and video. Python and compiled extensions are collected from the build interpreter. Dynamic internal imports are collected using PyInstaller module discovery. No project tests, source .env, user database, logs, browser profiles, and temporary files are deliberately bundled.
+
+Limitations: Virgo uses Windows speech APIs, external browser installations for some browser workflows, network and provider credentials for Gemini, and model artifacts for local inference. Playwright may need browser binaries; self-build and source test execution use sys.executable and are not verified in a frozen build. Local SLM runtime was absent from the build interpreter. This package cannot be represented as fully functional on every Windows system without clean-host, audio, browser, model, and provider testing.

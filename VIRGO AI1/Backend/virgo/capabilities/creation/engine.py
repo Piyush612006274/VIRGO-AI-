@@ -211,11 +211,11 @@ class ModelSelector:
             return self._optional_media("video", configured_providers)
         if local_model:
             return ProviderSelection(
-                provider="gemini",
+                provider="virgo-slm",
                 model=local_model,
                 state=ProviderState.AVAILABLE,
-                explanation="Selected the configured Gemini model",
-                local=False,
+                explanation="Selected the configured local model",
+                local=True,
             )
         return ProviderSelection(
             provider="deterministic-local",

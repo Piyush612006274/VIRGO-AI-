@@ -51,15 +51,17 @@ def test_dashboard_has_no_visible_cards_or_push_to_talk(app, tmp_path):
     try:
         view = window.controller.screens.conversation
         assert view.core.isVisible() and not view.chat_scroll.isVisible()
-        assert view.core.width() == 220
+        home_width = view.core.width()
+        assert home_width in (104, 138)
         view.append_message("Virgo", "Test reply")
         assert view.chat_scroll.isVisible() and view.core.isVisible()
-        assert view.core.parentWidget() is view.chat_orb_row
-        assert view.core.width() == 160
+        assert view.core.parentWidget() is view.floating_assistant
+        assert view.floating_assistant._mode == "workspace"
+        assert view.core.width() == 84
         view.transcript.clear()
         assert view.core.isVisible() and not view.chat_scroll.isVisible()
-        assert view.core.parentWidget() is view.body.widget(0)
-        assert view.core.width() == 220
+        assert view.core.parentWidget() is view.home_orb_layout.parentWidget()
+        assert not view.core.draggable and view.core.width() == home_width
         assert not view.push_to_talk.isVisible()
         assert not window.shell_view.content.navigation.isVisible()
         assert not window.shell_view.header.isVisible()

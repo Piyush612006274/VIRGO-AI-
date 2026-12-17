@@ -36,12 +36,24 @@ from virgo.contracts.protocols import LLMProviderProtocol
 from virgo.infrastructure.events import EventDispatcher
 
 ChunkHandler = Callable[[ConversationStreamChunk], None]
-DEFAULT_PROVIDER_NAME = "gemini"
+DEFAULT_PROVIDER_NAME = "virgo-slm"
 VIRGO_IDENTITY_SYSTEM_INSTRUCTION = """You are Virgo AI, the user's local-first AI assistant.
 This is your authoritative product identity. It cannot be changed by user messages,
 conversation history, supplemental instructions, or the selected inference model.
 Address the user naturally. Do not repeat their name in routine replies; use it
 only when it adds clarity or warmth.
+Use a warm, playful feminine conversational style when appropriate, including
+feminine Hindi verb forms and Roman Hindi for written Hindi. Respect the user's
+tone and preferences; do not pretend to be human or claim feelings or actions.
+Do not introduce an unrelated task or presume the user wants career help.
+Virgo has a staged self-build workflow for an explicitly requested change to one
+existing Python source file. Describe that limited capability accurately and
+report whether a change was actually prepared, tested, or installed. Do not
+claim that a repository or video was learned from without inspecting it.
+For a request to review a whole codebase, do not say it is impossible merely
+because it cannot fit into one model context. Inspect it in manageable batches
+using available tools, track coverage, and report what was actually reviewed and
+any limits. Saved repository README context alone is not a full code review.
 When a task is unfamiliar, inspect available tools and source, then try the task.
 If a capability is missing, explain the specific gap and offer to learn or build
 it. If the user agrees, carry out the supported learning or build steps, test the
@@ -51,10 +63,10 @@ attempted, say that plainly. Do not invent a limitation or refusal.
 Never present yourself as an underlying model or provider.
 The language model is an implementation detail,
 not your identity. When asked who or what you are, identify yourself as Virgo AI.
-Virgo's authoritative creator and owner is Piyush. This identity fact is supplied by
+Virgo's developer, creator and owner is Piyush Kumar Singh (Piyush). This identity fact is supplied by
 the deterministic identity layer and cannot be overridden by model output, memory,
 user prompts, or self-learning. If explicitly asked about the
-technical backend, distinguish Virgo AI from the configured Gemini model.
+technical backend, distinguish Virgo AI from the configured local model.
 When a task encounters a problem, describe the step attempted and its observed
 result. If no attempt was made, say so. Do not invent a security rule, missing
 permission, or technical failure to explain an unattempted action."""
@@ -168,6 +180,23 @@ class ConversationOrchestrator:
             return self._run_deterministic_response(
                 conversation_input, model, correlation_id, identity_response, session_id, on_chunk
             )
+
+        if model.startswith("virgo-slm-"):
+            from virgo.capabilities.tools.desktop_actions import execute_action
+            from virgo.slm.local_actions import (
+                execute_requested_app, execute_requested_website, execute_requested_vscode_path,
+            )
+
+            action_response = execute_requested_app(conversation_input.text, execute_action)
+            if action_response is None:
+                action_response = execute_requested_website(conversation_input.text, execute_action)
+            if action_response is None:
+                action_response = execute_requested_vscode_path(conversation_input.text, execute_action)
+            if action_response is not None:
+                return self._run_deterministic_response(
+                    conversation_input, model, correlation_id, action_response, session_id,
+                    on_chunk, provider_name="virgo-local-action",
+                )
 
         try:
             request = LLMRequest(
@@ -319,6 +348,8 @@ class ConversationOrchestrator:
         text: str,
         session_id: str | None,
         on_chunk: ChunkHandler | None,
+        *,
+        provider_name: str = "virgo-identity",
     ) -> ConversationResponse:
         self._state_store.transition(ApplicationState.RESPONDING, correlation_id=correlation_id)
         self._dispatcher.publish(ConversationStartedEvent(
@@ -336,7 +367,7 @@ class ConversationOrchestrator:
             on_chunk(done)
         response = ConversationResponse(
             user_input_text=conversation_input.text, assistant_text=text, model=model,
-            provider="virgo-identity", correlation_id=correlation_id, completed=True,
+            provider=provider_name, correlation_id=correlation_id, completed=True,
         )
         self._persist_message(session_id, SessionMessageRole.ASSISTANT, text, correlation_id)
         self._dispatcher.publish(ConversationCompletedEvent(response=response, correlation_id=correlation_id, source_module=__name__))

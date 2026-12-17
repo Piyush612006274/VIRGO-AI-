@@ -45,6 +45,21 @@ def test_playback_resamples_and_clears_cached_audio():
     assert not any(out)
 
 
+def test_live_playback_adapter_mutes_speaker_without_pausing_audio_buffer():
+    buffer = AudioBuffer()
+    buffer.put(np.full(2000, 1200, dtype="<i2").tobytes())
+    muted = [True]
+    playback = PlaybackAdapter(buffer, 24000, 1, is_muted=lambda: muted[0])
+    out = bytearray(480 * 2)
+
+    playback(out, 480, None, None)
+    assert not any(out)
+
+    muted[0] = False
+    playback(out, 480, None, None)
+    assert np.any(np.frombuffer(out, dtype="<i2") == 1200)
+
+
 @pytest.mark.parametrize("rate", [16000, 24000, 44100, 48000])
 def test_playback_arbitrary_callback_sizes(rate):
     buffer = AudioBuffer()

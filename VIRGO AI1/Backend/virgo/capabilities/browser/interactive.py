@@ -96,7 +96,7 @@ def _gui_action(action, args):
             {"index": index, "title": item.window_text(), "selected": bool(item.is_selected())}
             for index, item in enumerate(tabs)
         ], "note": "Normal-window tabs expose titles, but not background page contents."}
-    if _handoff in {"captcha", "human_verification"} and action in {"browser_click", "browser_upload"}:
+    if _handoff in {"captcha", "human_verification"} and action in {"browser_click", "browser_upload", "browser_hover_text"}:
         return _handoff_result(_handoff)
     observed = desktop("desktop_observe", {"window_id": _gui_window_id, "max_controls": 600})
     if not observed.get("ok") or not observed["observation"]["foreground"]:
@@ -139,9 +139,11 @@ def _gui_action(action, args):
             return {"ok": False, "message": "Select a valid tab index from browser_tabs."}
         tabs[index].click_input()
         return _gui_read()
+    if action == "browser_hover_text":
+        return {"ok": False, "message": "Hover by message text requires a managed or debugging-attached browser; ordinary window accessibility does not support it."}
     if action in {"browser_click", "browser_fill"}:
         label = str(args.get("label", ""))
-        kind = {"link": "Hyperlink", "button": "Button"}.get(args.get("role", "link")) if action == "browser_click" else "Edit"
+        kind = {"link": "Hyperlink", "button": "Button", "menuitem": "MenuItem"}.get(args.get("role", "link")) if action == "browser_click" else "Edit"
         controls = [item for item in observed["observation"]["controls"] if item["name"] == label and item["type"] == kind]
         index = args.get("index")
         if not label or not controls or (index is None and len(controls) != 1) or (index is not None and (type(index) is not int or not 0 <= index < len(controls))):
@@ -282,6 +284,9 @@ def _snapshot(page):
         "buttons": page.get_by_role("button").evaluate_all(
             "els => els.filter(e=>e.innerText.trim() || e.getAttribute('aria-label')).slice(0,50).map(e=>({label:(e.getAttribute('aria-label') || e.innerText).trim().slice(0,120)}))"
         ),
+        "menuitems": page.get_by_role("menuitem").evaluate_all(
+            "els => els.filter(e=>e.getClientRects().length).slice(0,50).map(e=>({label:(e.getAttribute('aria-label') || e.innerText || '').trim().slice(0,120)}))"
+        ),
         "fields": page.locator("input,textarea,[contenteditable=true]").evaluate_all(
             "els => els.filter(e=>e.getClientRects().length).slice(0,50).map(e=>({label:(e.getAttribute('aria-label') || e.labels?.[0]?.innerText || '').trim().slice(0,120),placeholder:(e.getAttribute('placeholder') || '').slice(0,120),type:e.getAttribute('type') || e.tagName.toLowerCase()}))"
         ),
@@ -389,7 +394,7 @@ def _run(action, args):
             return {"ok": False, "message": "Wait must be 1 to 15 seconds."}
         page.wait_for_timeout(seconds * 1000)
         return _snapshot(page)
-    if _handoff in {"captcha", "human_verification"} and action in {"browser_click", "browser_upload"}:
+    if _handoff in {"captcha", "human_verification"} and action in {"browser_click", "browser_upload", "browser_hover_text"}:
         return _handoff_result(_handoff, page.url)
     if action in {"search_web", "open_website"}:
         if action == "search_web":
@@ -410,11 +415,21 @@ def _run(action, args):
         ):
             return {"ok": False, "message": "Valid HTTP(S) URL required."}
         page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    elif action == "browser_hover_text":
+        text = str(args.get("text", "")).strip()
+        if not text or len(text) > 500:
+            return {"ok": False, "message": "Provide the exact visible message text (up to 500 characters)."}
+        target = page.get_by_text(text, exact=True)
+        visible = [target.nth(i) for i in range(target.count()) if target.nth(i).is_visible()]
+        if len(visible) != 1:
+            return {"ok": False, "message": "Message text is missing or ambiguous; choose a unique visible message."}
+        visible[0].hover()
+        return {"ok": True, "message": "Hovered over the matching text; inspect the page for its message menu.", "page": _snapshot(page)}
     elif action == "browser_click":
         label = str(args.get("label", "")).strip()
         role = args.get("role", "link")
-        if role not in {"link", "button"} or not label:
-            return {"ok": False, "message": "Provide a visible link/button label."}
+        if role not in {"link", "button", "menuitem"} or not label:
+            return {"ok": False, "message": "Provide a visible link, button or menu item label."}
         locator = page.get_by_role(role, name=label, exact=True)
         index = args.get("index")
         count = locator.count()

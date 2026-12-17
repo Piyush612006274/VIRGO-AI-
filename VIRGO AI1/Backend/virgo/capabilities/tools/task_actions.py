@@ -125,7 +125,7 @@ def perform(name: str, args: dict) -> dict:
 
 
 def resume_context() -> str:
-    """A bounded reminder for a new Gemini Live connection."""
+    """A bounded reminder for a new voice connection."""
     with _lock:
         try:
             tasks = _load()

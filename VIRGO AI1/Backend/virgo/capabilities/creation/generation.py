@@ -20,6 +20,7 @@ class CreationGenerator:
         intent: str,
         model: str,
         existing_content: str | None = None,
+        local_self_build: bool = False,
     ) -> GeneratedFileProposal:
         if operation.action not in (CreationAction.CREATE, CreationAction.UPDATE):
             raise ValidationError(
@@ -33,16 +34,23 @@ class CreationGenerator:
             f"User intent: {intent}\n"
             f"Existing content: {existing_content if existing_content is not None else '[new file]'}"
         )
+        if local_self_build:
+            prompt = (
+                "Return exactly one JSON object with keys target and proposed_content. "
+                "Do not include markdown or explanation.\n"
+                f"Approved target: {operation.target}\nTask: {intent}\n"
+                f"Existing content: {existing_content}"
+            )
         response = self._provider.generate(
             LLMRequest(
                 prompt=prompt,
                 model=model,
-                system_instruction=build_virgo_system_instruction(
+                system_instruction=None if local_self_build else build_virgo_system_instruction(
                     model,
                     "You create untrusted file-content proposals. Never claim permission, "
                     "execute commands, or change the approved target.",
                 ),
-                temperature=0.2,
+                temperature=0.0 if local_self_build else 0.2,
                 correlation_id=new_correlation_id(),
             )
         )

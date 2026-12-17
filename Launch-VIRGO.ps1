@@ -1,3 +1,5 @@
+param([switch]$NoReload, [switch]$AutoReload)
+
 $ErrorActionPreference = 'Stop'
 $frontend = Join-Path $PSScriptRoot 'VIRGO AI1\Frontend'
 $entry = Join-Path $frontend 'launch.py'
@@ -12,7 +14,7 @@ if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
     $pythonPath = if ($null -eq $python) { $null } else { $python.Source }
 }
 if ($null -eq $pythonPath) {
-    throw 'Python 3.14 x64 is required. Install it, then run the setup commands in Command.txt.'
+    throw 'Python 3.14 x64 is required. Install it and the dependencies in VIRGO AI1\Backend\requirements.txt.'
 }
 $runtime = & $pythonPath -c 'import sys,struct; print(f"{sys.version_info.major}.{sys.version_info.minor}:{struct.calcsize(chr(80)) * 8}")'
 if ($runtime -ne '3.14:64') {
@@ -20,5 +22,12 @@ if ($runtime -ne '3.14:64') {
 }
 Set-Location -LiteralPath $frontend
 $env:PYTHONUTF8 = '1'
-& $pythonPath $entry
-exit $LASTEXITCODE
+if ($NoReload -or -not $AutoReload) {
+    & $pythonPath $entry
+    exit $LASTEXITCODE
+}
+do {
+    & $pythonPath $entry --auto-reload
+    $virgoExitCode = $LASTEXITCODE
+} while ($virgoExitCode -eq 75)
+exit $virgoExitCode

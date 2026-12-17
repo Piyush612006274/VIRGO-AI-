@@ -161,6 +161,17 @@ class SQLiteSessionRepository:
                     "Sessions could not be listed", error
                 ) from error
 
+    def chat_preview(self, session_id: str) -> str:
+        """Use a short local preview without renaming the stored conversation."""
+        with self._lock:
+            row = self._require_connection().execute(
+                "SELECT substr(text, 1, 160) FROM messages "
+                "WHERE session_id=? AND role='user' ORDER BY sequence LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        text = " ".join(row[0].split()) if row else ""
+        return text if len(text) <= 48 else text[:47].rstrip() + "…"
+
     def rename_session(self, session_id: str, title: str) -> Session:
         normalized = title.strip() if isinstance(title, str) else ""
         if not normalized:

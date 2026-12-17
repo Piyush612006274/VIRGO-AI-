@@ -64,7 +64,7 @@ def static_landing_page_proposals(
             validated=False,
         ),
         GeneratedFileProposal(
-            operation=operations[1],
+            operation=operations[2],
             proposed_content=(
                 "body { max-width: 48rem; margin: 4rem auto; padding: 0 1rem; "
                 "font-family: system-ui, sans-serif; line-height: 1.6; }\n"
@@ -75,7 +75,7 @@ def static_landing_page_proposals(
             validated=False,
         ),
         GeneratedFileProposal(
-            operation=operations[2],
+            operation=operations[1],
             proposed_content=(
                 'const button = document.querySelector("#contact-button");\n'
                 'const note = document.querySelector("#contact-note");\n'

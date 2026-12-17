@@ -1,4 +1,4 @@
-"""Negotiate actual device formats and adapt Gemini's 24 kHz playback."""
+"""Negotiate actual device formats and adapt 24 kHz playback."""
 
 from contextlib import ExitStack, contextmanager
 import math
@@ -7,8 +7,9 @@ import sounddevice as sd
 
 
 class PlaybackAdapter:
-    def __init__(self, buffer, rate, channels):
+    def __init__(self, buffer, rate, channels, is_muted=None):
         self.buffer, self.rate, self.channels = buffer, rate, channels
+        self.is_muted = is_muted or (lambda: False)
         self.samples = np.empty(0, dtype=np.float64)
         self.phase = 0.0
         self.generation = buffer.generation
@@ -35,7 +36,7 @@ class PlaybackAdapter:
         pcm = np.clip(np.rint(result), -32768, 32767).astype("<i2")
         if self.channels > 1:
             pcm = np.repeat(pcm[:, None], self.channels, axis=1)
-        out[:] = pcm.tobytes()
+        out[:] = b"\x00" * len(out) if self.is_muted() else pcm.tobytes()
 
 
 def _candidates(preferred, direction):

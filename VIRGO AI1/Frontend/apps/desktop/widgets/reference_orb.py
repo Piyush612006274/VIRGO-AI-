@@ -2,12 +2,13 @@
 
 import os
 from pathlib import Path
+from math import sin
 from time import monotonic
 
-from PySide6.QtCore import QRectF, QTimer, QUrl, QThread, Signal, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QRadialGradient
+from PySide6.QtCore import QPoint, QRectF, QTimer, QUrl, QThread, Signal, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 
 def orb_mode(state: str) -> str:
@@ -71,46 +72,81 @@ class _LoopLoader(QThread):
 
 
 class ReferenceOrbWidget(QWidget):
+    clicked = Signal()
     double_clicked = Signal()
+    dragged = Signal(QPoint)
 
     def mousePressEvent(self, event):
-        if self.isWindow() and event.button() == Qt.MouseButton.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.pos()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_global = event.globalPosition().toPoint()
+            self._drag_moved = False
+            if self.draggable:
+                window = self.window()
+                self._drag_offset = (
+                    self._press_global - window.frameGeometry().topLeft()
+                )
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            point = event.globalPosition().toPoint()
-            area = (QApplication.screenAt(point) or self.screen()).availableGeometry()
-            target = point - self._drag_offset
-            self.move(max(area.left(), min(target.x(), area.right() - self.width() + 1)),
-                      max(area.top(), min(target.y(), area.bottom() - self.height() + 1)))
+            window = self.window()
+            current = event.globalPosition().toPoint()
+            if not self._drag_moved:
+                distance = current - self._press_global
+                if distance.manhattanLength() < QApplication.startDragDistance():
+                    event.accept()
+                    return
+                self._drag_moved = True
+            target = current - self._drag_offset
+            screen = QGuiApplication.screenAt(target + window.rect().center())
+            screen = screen or QGuiApplication.primaryScreen()
+            area = screen.availableGeometry() if screen else window.geometry()
+            window.move(
+                max(area.left(), min(target.x(), area.right() - window.width() + 1)),
+                max(area.top(), min(target.y(), area.bottom() - window.height() + 1)),
+            )
+            self.dragged.emit(window.pos())
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if self._drag_offset is not None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            dragged = self._drag_moved
             self._drag_offset = None
-            if self.isWindow():
+            if not dragged:
+                self._click_timer.start()
+            if self.draggable:
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
+        self._click_timer.stop()
         self.double_clicked.emit()
         event.accept()
+
+    def _emit_click(self):
+        self.clicked.emit()
+
+    def sizeHint(self):
+        return self.minimumSize()
 
     def __init__(self):
         super().__init__()
         self._drag_offset = None
+        self._press_global = QPoint()
+        self._drag_moved = False
+        self.draggable = False
+        self.setStyleSheet("background: transparent;")
         # Small orb loops use CPU decoding; keep scarce VRAM for local inference.
         os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
         os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
         os.environ.setdefault("QT_DISABLE_HW_TEXTURES_CONVERSION", "1")
         self.setMinimumSize(220, 220)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.assets = Path(__file__).resolve().parents[1] / "assets" / "orb"
         self.mode = "normal"
         self._state = "idle"
@@ -136,6 +172,13 @@ class ReferenceOrbWidget(QWidget):
         self._fade_timer = QTimer(self)
         self._fade_timer.setInterval(16)
         self._fade_timer.timeout.connect(self._animate)
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setInterval(240)
+        self._click_timer.timeout.connect(self._emit_click)
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(32)
+        self._pulse_timer.timeout.connect(self.update)
         self.set_state("idle")
 
     def _start_loader(self):
@@ -226,11 +269,13 @@ class ReferenceOrbWidget(QWidget):
     def set_reduced_motion(self, reduced):
         self._reduced = bool(reduced)
         self._clock.stop()
+        self._pulse_timer.stop()
         self.player.pause()
         self._frame = QImage(str(self.assets / f"{self.mode}.png"))
         self._previous = QImage()
         if not self._reduced and self.isVisible():
             self._play_mode()
+            self._pulse_timer.start()
         self.update()
 
     def _animate(self):
@@ -241,14 +286,12 @@ class ReferenceOrbWidget(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        if self.isWindow():
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if not self.isWindow():
-            painter.fillRect(self.rect(), QColor("#101010"))
-        else:
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-            painter.fillRect(self.rect(), QColor(0, 0, 0, 0))
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         size = min(self.width(), self.height()) * (0.97 + self._level * 0.025)
         target = QRectF(
             (self.width() - size) / 2, (self.height() - size) / 2, size, size
@@ -256,8 +299,9 @@ class ReferenceOrbWidget(QWidget):
         # The supplied animation has opaque black square corners. Clip those
         # corners so the original orb sits naturally on Virgo's chat surface.
         circle = QPainterPath()
-        inset = size * 0.05
-        circle.addEllipse(target.adjusted(inset, inset, -inset, -inset))
+        inset = 0
+        orb_rect = target.adjusted(inset, inset, -inset, -inset)
+        circle.addEllipse(orb_rect)
         painter.save()
         painter.setClipPath(circle)
         if not self._previous.isNull() and not self._reduced:
@@ -271,10 +315,33 @@ class ReferenceOrbWidget(QWidget):
         painter.restore()
         painter.setOpacity(1)
         if self._level > 0.015:
-            glow = QRadialGradient(target.center(), size * 0.46)
+            glow = QRadialGradient(orb_rect.center(), orb_rect.width() * 0.52)
             glow.setColorAt(0, QColor(85, 220, 255, int(self._level * 45)))
             glow.setColorAt(1, QColor(0, 0, 0, 0))
             painter.fillRect(target, glow)
+        if not self._reduced:
+            phase = monotonic() * 2.2
+            pulse = (sin(phase) + 1) * 0.5
+            if self._state in {"listening", "speaking"}:
+                strength = 0.35 + self._level * 0.65
+                color = QColor(57, 204, 255)
+            elif self.mode == "thinking":
+                strength = 0.42 + pulse * 0.28
+                color = QColor(167, 128, 255)
+            else:
+                strength = 0.2 + pulse * 0.22
+                color = QColor(122, 137, 255)
+            color.setAlpha(int(28 + 72 * strength))
+            ring = orb_rect.adjusted(-0.5, -0.5, 0.5, 0.5)
+            painter.setPen(QPen(color, 1.2 + strength * 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(ring)
+            if self.mode == "thinking":
+                arc_color = QColor(63, 211, 255, int(125 + 75 * pulse))
+                painter.setPen(QPen(arc_color, 1.8, Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap))
+                arc_start = int((phase * 180 / 3.14159) % 360 * 16)
+                painter.drawArc(ring.adjusted(2, 2, -2, -2), arc_start, 92 * 16)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -284,9 +351,12 @@ class ReferenceOrbWidget(QWidget):
             self.setAutoFillBackground(False)
         if not self._reduced:
             self._play_mode()
+            self._pulse_timer.start()
 
     def hideEvent(self, event):
         self._clock.stop()
         self.player.pause()
         self._fade_timer.stop()
+        self._pulse_timer.stop()
+        self._click_timer.stop()
         super().hideEvent(event)
