@@ -17,6 +17,7 @@ class GenerationConfig:
     repetition_penalty: float = 1.05
     max_new_tokens: int = 128
     min_new_tokens: int = 0
+    system_instruction: str | None = None
 
 
 class TransformersSLMRuntime:
@@ -61,9 +62,13 @@ class TransformersSLMRuntime:
     def health_check(self) -> bool:
         return self.model is not None and self.tokenizer is not None
 
-    def _inputs(self, prompt):
+    def _inputs(self, prompt, system_instruction=None):
+        messages = []
+        if system_instruction:
+            messages.append({"role": "system", "content": system_instruction})
+        messages.append({"role": "user", "content": prompt})
         input_ids = self.tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}], tokenize=True,
+            messages, tokenize=True,
             add_generation_prompt=True, return_tensors="pt",
         )[:, -2048:].to(self.device)
         return {"input_ids": input_ids,
@@ -82,7 +87,7 @@ class TransformersSLMRuntime:
         return options
 
     def generate(self, prompt: str, *, generation: GenerationConfig) -> str:
-        inputs = self._inputs(prompt)
+        inputs = self._inputs(prompt, generation.system_instruction)
         with self.torch.inference_mode():
             output = self.model.generate(**inputs, **self._options(generation))
         return self.tokenizer.decode(
@@ -110,7 +115,7 @@ class TransformersSLMRuntime:
             try:
                 with self.torch.inference_mode():
                     self.model.generate(
-                        **self._inputs(prompt), **self._options(generation),
+                        **self._inputs(prompt, generation.system_instruction), **self._options(generation),
                         streamer=streamer,
                         stopping_criteria=StoppingCriteriaList([StopOnCancel()]),
                     )

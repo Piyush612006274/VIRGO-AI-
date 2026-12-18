@@ -32,7 +32,7 @@ class VirgoMainWindow(QMainWindow):
             from ctypes import byref, c_int, c_void_p, windll
 
             # Keep native snap, resize and system menu behavior.
-            caption_color = c_int(0x080808)
+            caption_color = c_int(0x191110)
             windll.dwmapi.DwmSetWindowAttribute(
                 c_void_p(int(self.winId())), 35, byref(caption_color), 4
             )

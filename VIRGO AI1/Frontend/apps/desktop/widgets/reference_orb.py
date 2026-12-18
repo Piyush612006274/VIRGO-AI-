@@ -2,12 +2,11 @@
 
 import os
 from pathlib import Path
-from math import sin
+from math import ceil, sin
 from time import monotonic
 
-from PySide6.QtCore import QPoint, QRectF, QTimer, QUrl, QThread, Signal, Qt
+from PySide6.QtCore import QPoint, QRectF, QTimer, QUrl, QThread, Signal, Slot, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRadialGradient
-from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 
@@ -30,20 +29,30 @@ class _LoopLoader(QThread):
     loaded = Signal(str, object, float)
     failed = Signal(str, str)
 
-    def __init__(self, assets, parent):
+    def __init__(self, assets, parent, modes, side):
         super().__init__(parent)
         self.assets = assets
+        self.modes = modes
+        self.side = side
+
+    @Slot()
+    def stop(self):
+        self.requestInterruption()
+        self.wait()
 
     def run(self):
-        import av
-
-        for mode in ("normal", "listening", "thinking"):
+        for mode in self.modes:
+            if self.isInterruptionRequested():
+                return
             frames = []
             try:
+                import av
+
                 with av.open(str(self.assets / f"{mode}.mp4")) as video:
                     stream = video.streams.video[0]
+                    stream.thread_count = 1
                     source_fps = float(stream.average_rate or 24)
-                    fps = min(18.0, source_fps)
+                    fps = min(24.0, source_fps)
                     last_sample = -1
                     for frame_index, frame in enumerate(video.decode(stream)):
                         if self.isInterruptionRequested():
@@ -52,10 +61,12 @@ class _LoopLoader(QThread):
                         if sample == last_sample:
                             continue
                         last_sample = sample
-                        rgb = frame.reformat(width=320, height=320, format="rgb24")
-                        frames.append(QImage(bytes(rgb.planes[0]), 320, 320,
-                                             rgb.planes[0].line_size,
-                                             QImage.Format.Format_RGB888).copy())
+                        rgb = frame.reformat(width=self.side, height=self.side, format="bgra")
+                        plane = rgb.planes[0]
+                        frames.append(QImage(memoryview(plane), self.side, self.side,
+                                             plane.line_size, QImage.Format.Format_RGB32).copy())
+                if not frames:
+                    raise ValueError("Empty animation")
                 # Overlap the tail and head so the clip boundary never snaps.
                 overlap = min(6, len(frames) // 4)
                 for index in range(overlap):
@@ -141,148 +152,184 @@ class ReferenceOrbWidget(QWidget):
         self._drag_moved = False
         self.draggable = False
         self.setStyleSheet("background: transparent;")
-        # Small orb loops use CPU decoding; keep scarce VRAM for local inference.
-        os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
-        os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
-        os.environ.setdefault("QT_DISABLE_HW_TEXTURES_CONVERSION", "1")
         self.setMinimumSize(220, 220)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.assets = Path(__file__).resolve().parents[1] / "assets" / "orb"
         self.mode = "normal"
         self._state = "idle"
         self._reduced = os.environ.get("VIRGO_REDUCED_MOTION") == "1"
-        self._frame = QImage(str(self.assets / "normal.png"))
+        self._posters = {}
+        self._frame = self._poster()
         self._previous = QImage()
         self._fade_started = 0.0
         self._level = 0.0
         self._loops = {}
         self._loop_started = monotonic()
         self._loader = None
+        self._failed = set()
+        self._shown = False
         self._clock = QTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
-        self._clock.setInterval(16)
+        self._clock.setSingleShot(True)
         self._clock.timeout.connect(self._advance_loop)
-        self._pending_frame = False
-        self.player = QMediaPlayer(self)
-        self.sink = QVideoSink(self)
-        self.player.setVideoSink(self.sink)
-        self.player.setLoops(QMediaPlayer.Loops.Infinite)
-        self.sink.videoFrameChanged.connect(self._receive_frame)
-        self.player.errorOccurred.connect(self._media_error)
-        self._fade_timer = QTimer(self)
-        self._fade_timer.setInterval(16)
-        self._fade_timer.timeout.connect(self._animate)
+        self.player = None
         self._click_timer = QTimer(self)
         self._click_timer.setSingleShot(True)
         self._click_timer.setInterval(240)
         self._click_timer.timeout.connect(self._emit_click)
-        self._pulse_timer = QTimer(self)
-        self._pulse_timer.setInterval(32)
-        self._pulse_timer.timeout.connect(self.update)
         self.set_state("idle")
 
-    def _start_loader(self):
-        if self._loader is None:
-            self._loader = _LoopLoader(self.assets, self)
-            self._loader.loaded.connect(self._loop_loaded)
-            self._loader.start()
-            from PySide6.QtWidgets import QApplication
-            QApplication.instance().aboutToQuit.connect(self._stop_loader)
+    def _poster(self):
+        if self.mode not in self._posters:
+            self._posters[self.mode] = QImage(str(self.assets / f"{self.mode}.png"))
+        return self._posters[self.mode]
+
+    def _start_loader(self, modes=("normal", "listening", "thinking"), side=320):
+        if self._loader is not None:
+            return
+        # App ownership permits asynchronous interruption when an orb is
+        # hidden or destroyed. Only application shutdown waits for decoding.
+        app = QApplication.instance()
+        worker = self._loader = _LoopLoader(self.assets, app, modes, side)
+        worker.loaded.connect(self._loop_loaded)
+        worker.failed.connect(self._loop_failed)
+        worker.finished.connect(self._loader_finished)
+        worker.finished.connect(worker.deleteLater)
+        app.aboutToQuit.connect(worker.stop)
+        worker.start(QThread.Priority.LowPriority)
 
     def _stop_loader(self):
         if self._loader is not None:
-            self._loader.requestInterruption()
-            self._loader.wait()
+            self._loader.stop()
 
-    def _loop_loaded(self, mode, frames, fps):
-        if not frames:
+    def _request_loop(self):
+        if not self._shown or self._reduced or self.mode in self._failed:
             return
+        # Bucket physical pixels so resizing does not enqueue a decode per pixel.
+        pixels = min(self.width(), self.height()) * self.devicePixelRatioF()
+        side = min(320, max(96, ceil(pixels / 32) * 32))
+        cached = self._loops.get(self.mode)
+        if not cached or cached[0][0].width() < side:
+            self._start_loader((self.mode,), side)
+
+    @Slot()
+    def _loader_finished(self):
+        self._loader = None
+        self._request_loop()
+
+    @Slot(str, str)
+    def _loop_failed(self, mode, _message):
+        self._failed.add(mode)
+        if self.mode == mode and self._shown and not self._reduced:
+            self._play_fallback()
+
+    @Slot(str, object, float)
+    def _loop_loaded(self, mode, frames, fps):
         self._loops[mode] = (frames, fps)
-        if mode == self.mode and self.isVisible() and not self._reduced:
-            self._play_mode()
+        if mode == self.mode and self._shown and not self._reduced:
+            self._advance_loop()
 
     def _advance_loop(self):
-        if self.mode not in self._loops or self._reduced:
+        if self._reduced or not self._shown:
             return
-        frames, fps = self._loops[self.mode]
-        index = int((monotonic() - self._loop_started) * fps) % len(frames)
-        self._frame = frames[index]
-        if self._pending_frame:
-            self._pending_frame = False
-            self._fade_started = monotonic()
-            self._fade_timer.start()
+        now = monotonic()
+        if self.mode in self._loops:
+            frames, fps = self._loops[self.mode]
+            elapsed = (now - self._loop_started) * fps
+            self._frame = frames[int(elapsed) % len(frames)]
+            # One shared clock for the video, ring and cross-fade. Always
+            # schedule against wall time, skipping missed frames under load.
+            self._clock.start(max(1, ceil((int(elapsed) + 1 - elapsed) * 1000 / fps)))
+        elif self.mode not in self._failed:
+            self._clock.start(50)
+        if now - self._fade_started >= 0.24:
+            self._previous = QImage()
         self.update()
 
+    def _play_fallback(self):
+        # Never open a second decoder while the background loader is running.
+        if self.player is None:
+            os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
+            from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
+
+            self.player = QMediaPlayer(self)
+            self.sink = QVideoSink(self)
+            self.player.setVideoSink(self.sink)
+            self.player.setLoops(QMediaPlayer.Loops.Infinite)
+            self.sink.videoFrameChanged.connect(self._receive_frame)
+            self.player.errorOccurred.connect(self._media_error)
+        self._clock.stop()
+        source = QUrl.fromLocalFile(str(self.assets / f"{self.mode}.mp4"))
+        if self.player.source() != source:
+            self.player.setSource(source)
+        self.player.play()
+
     def _media_error(self, *_):
-        self._frame = QImage(str(self.assets / f"{self.mode}.png"))
+        self._frame = self._poster()
+        self._previous = QImage()
         self.update()
 
     def _receive_frame(self, frame):
-        if self._clock.isActive() or not frame.isValid():
+        if not self._shown or self._reduced or self.mode not in self._failed or not frame.isValid():
             return
         current = frame.toImage()
         if current.isNull():
             return
-        if self._pending_frame:
-            self._pending_frame = False
-            self._fade_started = monotonic()
-            self._fade_timer.start()
         self._frame = current
-        self.update()
+        self._advance_loop()
 
     def set_state(self, state_name):
         self._state = state_name
         self.setAccessibleName("VIRGO orb: " + state_name.replace("_", " "))
         mode = orb_mode(state_name)
-        if mode == self.mode and (self._clock.isActive() or not self.player.source().isEmpty()):
+        if mode == self.mode:
             return
-        self._previous = self._frame
+        self._previous = self._frame if self._shown and not self._reduced else QImage()
+        self._fade_started = monotonic()
         self.mode = mode
-        if self._reduced:
-            self.player.pause()
-            self._frame = QImage(str(self.assets / f"{mode}.png"))
-            self._previous = QImage()
-        elif self.isVisible():
+        self._frame = self._poster()
+        if self._shown and not self._reduced:
             self._play_mode()
         self.update()
 
     def _play_mode(self):
-        self._start_loader()
-        if self.mode in self._loops:
-            self.player.pause()
-            self._pending_frame = True
-            self._loop_started = monotonic()
-            self._clock.start()
-            self._advance_loop()
+        if self.mode in self._failed:
+            self._play_fallback()
             return
+        if self.player is not None:
+            self.player.pause()
+        self._request_loop()
+        self._loop_started = monotonic()
+        self._advance_loop()
+
+    def _pause_playback(self):
         self._clock.stop()
-        source = QUrl.fromLocalFile(str(self.assets / f"{self.mode}.mp4"))
-        if self.player.source() != source:
-            self._pending_frame = True
-            self.player.setSource(source)
-        self.player.play()
+        self._previous = QImage()
+        if self._loader is not None:
+            self._loader.requestInterruption()
+        if self.player is not None:
+            self.player.pause()
 
     def set_audio_level(self, level):
-        self._level = min(1.0, max(0.0, float(level)))
-        self.update()
+        level = min(1.0, max(0.0, float(level)))
+        if level != self._level:
+            self._level = level
+            if self._shown and not self._clock.isActive():
+                self.update()
 
     def set_reduced_motion(self, reduced):
+        if self._reduced == bool(reduced):
+            return
         self._reduced = bool(reduced)
-        self._clock.stop()
-        self._pulse_timer.stop()
-        self.player.pause()
-        self._frame = QImage(str(self.assets / f"{self.mode}.png"))
-        self._previous = QImage()
-        if not self._reduced and self.isVisible():
+        self._pause_playback()
+        self._frame = self._poster()
+        if not self._reduced and self._shown:
             self._play_mode()
-            self._pulse_timer.start()
         self.update()
 
-    def _animate(self):
-        if monotonic() - self._fade_started >= 0.24:
-            self._previous = QImage()
-            self._fade_timer.stop()
-        self.update()
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._request_loop()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -306,11 +353,7 @@ class ReferenceOrbWidget(QWidget):
         painter.setClipPath(circle)
         if not self._previous.isNull() and not self._reduced:
             painter.drawImage(target, self._previous)
-            painter.setOpacity(
-                0
-                if self._pending_frame
-                else min(1, (monotonic() - self._fade_started) / 0.24)
-            )
+            painter.setOpacity(min(1, (monotonic() - self._fade_started) / 0.24))
         painter.drawImage(target, self._frame)
         painter.restore()
         painter.setOpacity(1)
@@ -345,18 +388,16 @@ class ReferenceOrbWidget(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._shown = True
         if self.isWindow():
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
             self.setAutoFillBackground(False)
         if not self._reduced:
             self._play_mode()
-            self._pulse_timer.start()
 
     def hideEvent(self, event):
-        self._clock.stop()
-        self.player.pause()
-        self._fade_timer.stop()
-        self._pulse_timer.stop()
+        self._shown = False
+        self._pause_playback()
         self._click_timer.stop()
         super().hideEvent(event)

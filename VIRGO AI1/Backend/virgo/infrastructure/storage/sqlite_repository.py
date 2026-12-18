@@ -259,16 +259,23 @@ class SQLiteSessionRepository:
                     "Session message could not be saved", error
                 ) from error
 
-    def load_history(self, session_id: str) -> tuple[SessionMessage, ...]:
+    def load_history(self, session_id: str, *, limit: int | None = None) -> tuple[SessionMessage, ...]:
+        """Read either the full transcript or its latest window in display order."""
+        if limit is not None and limit <= 0:
+            return ()
         with self._lock:
             connection = self._require_connection()
             try:
-                rows = connection.execute(
+                query = (
                     "SELECT message_id, session_id, role, text, created_at, "
                     "correlation_id FROM messages WHERE session_id = ? "
-                    "ORDER BY sequence",
-                    (session_id,),
-                ).fetchall()
+                    "ORDER BY sequence"
+                )
+                if limit is None:
+                    rows = connection.execute(query, (session_id,)).fetchall()
+                else:
+                    rows = connection.execute(query + " DESC LIMIT ?", (session_id, limit)).fetchall()
+                    rows.reverse()
                 return tuple(self._message_from_row(row) for row in rows)
             except (sqlite3.Error, TypeError, ValueError) as error:
                 raise self._storage_error(

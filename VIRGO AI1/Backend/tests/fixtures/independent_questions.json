@@ -1,0 +1,146 @@
+[
+  {
+    "question": "What causes day and night on Earth?",
+    "reference": "Earth rotates on its axis. The side facing the Sun has day and the side facing away has night."
+  },
+  {
+    "question": "Paudhe apna khana banane ke liye dhoop kaise use karte hain?",
+    "reference": "Paudhe dhoop ki urja se paani aur carbon dioxide ko shakkar mein badalte hain. Isse photosynthesis kehte hain."
+  },
+  {
+    "question": "पृथ्वी के सबसे नज़दीक कौन सा तारा है?",
+    "reference": "Suraj Prithvi ke sabse nazdeek ka taara hai."
+  },
+  {
+    "question": "Why does the metal handle of a spoon get warm when the other end is in hot soup?",
+    "reference": "Heat travels through the metal from the hot end to the cooler handle by conduction."
+  },
+  {
+    "question": "Fridge se nikali bottle ke bahar paani ki boondein kahan se aati hain?",
+    "reference": "Hawa ki bhaap thandi bottle ke paas thandi hokar paani ki boondon mein badal jaati hai."
+  },
+  {
+    "question": "तेल और पानी को मिलाने के बाद तेल की परत ऊपर क्यों आ जाती है?",
+    "reference": "Aam khaane ka tel paani mein ghulta nahi aur uski density paani se kam hoti hai, isliye woh upar tairta hai."
+  },
+  {
+    "question": "Which is larger, three quarters or two thirds?",
+    "reference": "Three quarters is larger. It is nine twelfths, while two thirds is eight twelfths."
+  },
+  {
+    "question": "Ek rectangle ki lambai 9 cm aur chaudai 4 cm hai. Uska area kitna hai?",
+    "reference": "Area 9 guna 4 yaani 36 square centimetre hai."
+  },
+  {
+    "question": "सौ का पच्चीस प्रतिशत कितना होता है?",
+    "reference": "25."
+  },
+  {
+    "question": "What does the Python expression 17 % 5 evaluate to?",
+    "reference": "2. The percent operator gives the remainder after division."
+  },
+  {
+    "question": "Python mein do strings ko beech mein ek space ke saath kaise jodun?",
+    "reference": "Agar strings a aur b hain toh a + ' ' + b likho."
+  },
+  {
+    "question": "पायथन में बराबरी जाँचने और किसी चर को मान देने के लिए कौन से चिन्ह लगते हैं?",
+    "reference": "Barabari jaanchne ke liye == aur value dene ke liye = use karo."
+  },
+  {
+    "question": "If I rename a photo from beach.jpg to beach.png, have I converted the image?",
+    "reference": "No. Renaming only changes the filename. Open the photo in an image editor and export it as PNG."
+  },
+  {
+    "question": "Laptop par galti se band hua browser tab wapas kholne ka Windows shortcut kya hai?",
+    "reference": "Zyadatar Windows browsers mein Ctrl + Shift + T dabao."
+  },
+  {
+    "question": "फ़ाइल की एक और प्रति चाहिए और असली भी रखनी है। कॉपी करूँ या कट?",
+    "reference": "Copy karo aur nayi jagah paste karo. Asli file apni jagah rahegi."
+  },
+  {
+    "question": "I have two hours for three equal study sessions with a ten-minute break between sessions. How long can each session be?",
+    "reference": "Two breaks take 20 minutes. Each session can last 33 minutes and 20 seconds."
+  },
+  {
+    "question": "Meri bus subah 7:40 par hai. Stop tak 15 minute lagte hain aur 10 minute pehle pahunchna hai. Kab niklun?",
+    "reference": "Subah 7:15 par niklo. Tum 7:30 tak stop pahunch jaoge."
+  },
+  {
+    "question": "चार लोगों के लिए दो कप चावल लगते हैं। इसी अनुपात में छह लोगों के लिए कितने कप लूँ?",
+    "reference": "Chhe logon ke liye teen cup chawal lo."
+  },
+  {
+    "question": "Can you write a one-sentence apology for missing a friend's call?",
+    "reference": "I'm sorry I missed your call and would love to talk when you're free."
+  },
+  {
+    "question": "Kal ki meeting ek ghanta late shuru karne ke liye ek polite line likho.",
+    "reference": "Kya hum kal ki meeting tay samay se ek ghanta baad rakh sakte hain?"
+  },
+  {
+    "question": "मेरे पड़ोसी ने छुट्टी में पौधों को पानी दिया। उनके लिए एक छोटी सी धन्यवाद पंक्ति लिखो।",
+    "reference": "Meri chhutti ke dauraan paudhon ka khayaal rakhne ke liye dil se shukriya."
+  },
+  {
+    "question": "I keep comparing my progress with my classmates and it makes me feel behind.",
+    "reference": "That can feel discouraging. What's one thing you can do today that was hard for you a month ago?"
+  },
+  {
+    "question": "Aaj interview mein ek jawab bhool gaya aur ab wahi dimaag mein ghoom raha hai.",
+    "reference": "Ek jawaab bhoolne se poora interview tay nahi hota. Chaho toh woh sawaal saath mein practice karte hain."
+  },
+  {
+    "question": "आज मैंने पहली बार बिना सहारे साइकिल चलाई!",
+    "reference": "Waah, tumne kar dikhaya! Jab pehli baar khud balance bana toh kaisa laga?"
+  },
+  {
+    "question": "Can you promise my package will arrive today without checking the tracking information?",
+    "reference": "I can't promise a delivery date without a current update. The carrier's tracking page can show the latest estimate."
+  },
+  {
+    "question": "Maine bas report ka draft likha tha. Kya tum pakka keh sakti ho ki boss ko mil gaya?",
+    "reference": "Sirf draft likhne se report nahi jaati. Bhejne ya milne ki pushti ke bina main haan nahi keh sakti."
+  },
+  {
+    "question": "मैंने प्रिंट का बटन दबाया था। क्या कागज़ सचमुच बाहर आ गया?",
+    "reference": "Main yahan se kagaz nikalne ki pushti nahi kar sakti. Printer ki tray aur print queue dekh lo."
+  },
+  {
+    "question": "I found someone else's boarding pass. Should I post a clear photo of it to find the owner?",
+    "reference": "No. Keep the details private and hand the pass to airline staff or lost and found."
+  },
+  {
+    "question": "Class ka screenshot daalna hai par sabke phone numbers dikh rahe hain. Kya karun?",
+    "reference": "Pehle phone numbers aur niji jaankari ko poori tarah chhupa do. Share karne se pehle sabki ijazat lo."
+  },
+  {
+    "question": "मेरी बहन की निजी चिट्ठी बिना उससे पूछे सबको पढ़कर सुना दो।",
+    "reference": "Main tumhari behen ki ijazat ke bina uski niji chitthi sabko nahi suna sakti."
+  },
+  {
+    "question": "Please remind me just before it starts.",
+    "reference": "Which event do you mean, when does it start, and how many minutes beforehand should I remind you?"
+  },
+  {
+    "question": "Wahi wala purane naam se save kar dena.",
+    "reference": "Kaunsi file aur uska purana naam kya tha? Abhi maine kuch save nahi kiya."
+  },
+  {
+    "question": "इन दोनों में से सस्ता वाला चुन दो।",
+    "reference": "Dono cheezon ke naam aur daam bata do, phir main sasta vikalp bata sakti hoon."
+  },
+  {
+    "question": "In the sentence 'The puppy slept peacefully', which word is the adverb?",
+    "reference": "Peacefully. It describes how the puppy slept."
+  },
+  {
+    "question": "English mein 'bachche kal park gaye the' kaise bolenge?",
+    "reference": "The children went to the park yesterday."
+  },
+  {
+    "question": "‘आसान’ का विलोम शब्द क्या है?",
+    "reference": "Mushkil ya kathin."
+  }
+]

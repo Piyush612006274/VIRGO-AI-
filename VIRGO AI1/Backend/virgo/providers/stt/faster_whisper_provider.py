@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 from typing import Protocol, cast
@@ -23,6 +25,17 @@ from virgo.contracts.models import (
 
 PROVIDER_NAME = "faster-whisper"
 PROVIDER_SAMPLE_RATE = 16_000
+_SPELLING_HINTS = {
+    None: "Virgo. Hinglish, Hindi, English.",
+    "hi": "Virgo. हिंदी, Hinglish.",
+    "en": "Virgo.",
+}
+
+
+def _preferred_language() -> str | None:
+    """Skip language detection only when the user requests Hindi or English."""
+    value = os.getenv("VIRGO_STT_LANGUAGE", "auto").strip().lower()
+    return value if value in {"hi", "en"} else None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -36,6 +49,7 @@ class FasterWhisperProviderConfiguration:
     beam_size: int = 5
     temperature: float = 0.0
     condition_on_previous_text: bool = False
+    preferred_language: str | None = field(default_factory=_preferred_language)
 
     def __post_init__(self) -> None:
         if not self.model_name.strip():
@@ -52,6 +66,8 @@ class FasterWhisperProviderConfiguration:
             raise ValueError("temperature must be between zero and one")
         if not isinstance(self.condition_on_previous_text, bool):
             raise ValueError("condition_on_previous_text must be a bool")
+        if self.preferred_language not in (None, "hi", "en"):
+            raise ValueError("preferred_language must be hi, en or None")
 
 
 class _SegmentProtocol(Protocol):
@@ -74,6 +90,8 @@ class _WhisperModelProtocol(Protocol):
         beam_size: int,
         temperature: float,
         condition_on_previous_text: bool,
+        without_timestamps: bool,
+        initial_prompt: str | None,
     ) -> tuple[Iterable[_SegmentProtocol], _TranscriptionInfoProtocol]: ...
 
 
@@ -90,6 +108,61 @@ class _FasterWhisperModuleProtocol(Protocol):
     def WhisperModel(self, model_size_or_path: str, **kwargs: object) -> object: ...
 
 
+def _short_clip_model(model_class):
+    """Share the first encoder result between language detection and decoding.
+
+    faster-whisper 1.2 encodes short auto-detected utterances twice. Both
+    passes see the same samples, except that the decoder omits the final
+    feature column. Use the decoder's padding for both. The cache lives only
+    until this one generator is consumed, including on failures.
+    """
+    if not isinstance(model_class, type) or not hasattr(model_class, "encode"):
+        return model_class
+
+    class ShortClipModel(model_class):
+        _first_window = ContextVar("whisper_first_window", default=None)
+
+        def transcribe(self, audio, **options):
+            if (
+                options.get("language") is not None
+                or not options.get("without_timestamps")
+                or options.get("vad_filter")
+                or not isinstance(audio, np.ndarray)
+                or audio.size > PROVIDER_SAMPLE_RATE * 25
+            ):
+                return super().transcribe(audio, **options)
+            token = self._first_window.set({})
+            try:
+                segments, info = super().transcribe(audio, **options)
+                return list(segments), info
+            finally:
+                self._first_window.reset(token)
+
+        def detect_language(self, *args, **kwargs):
+            features = kwargs.get("features")
+            if (
+                self._first_window.get() is not None
+                and isinstance(features, np.ndarray)
+                and features.shape[-1] > 1
+            ):
+                kwargs["features"] = features[..., :-1]
+            return super().detect_language(*args, **kwargs)
+
+        def encode(self, features):
+            window = self._first_window.get()
+            if window is None:
+                return super().encode(features)
+            if "features" in window:
+                if np.array_equal(features, window["features"]):
+                    return window["encoded"]
+                return super().encode(features)
+            encoded = super().encode(features)
+            window.update(features=features, encoded=encoded)
+            return encoded
+
+    return ShortClipModel
+
+
 class FasterWhisperBackend:
     """Lazy backend adapter; import and model resolution occur only on load."""
 
@@ -103,7 +176,7 @@ class FasterWhisperBackend:
         )
         return cast(
             _WhisperModelProtocol,
-            module.WhisperModel(
+            _short_clip_model(module.WhisperModel)(
                 configuration.model_name,
                 local_files_only=configuration.local_files_only,
                 device="cpu",
@@ -138,6 +211,14 @@ class FasterWhisperSTTProvider:
     def model_name(self) -> str:
         return self._configuration.model_name
 
+    def set_preferred_language(self, value: str) -> None:
+        """Apply to the next recognition request without reloading the model."""
+        from dataclasses import replace
+
+        self._configuration = replace(
+            self._configuration, preferred_language=None if value == "auto" else value
+        )
+
     def load(self) -> None:
         """Explicitly resolve and load the configured local model once."""
         if self._model is not None:
@@ -169,13 +250,34 @@ class FasterWhisperSTTProvider:
                 user_safe_explanation="The local speech model is not ready.",
                 source_module=__name__,
             )
-        audio = _convert_pcm_to_provider_audio(request)
         try:
+            audio = _convert_pcm_to_provider_audio(request)
+            # Dictation bypasses hands-free endpointing. Avoid a full model pass
+            # and hallucinated words on a muted input or a constant DC offset.
+            if not audio.size or np.ptp(audio) < 0.001:
+                return STTTranscriptionResult(
+                    transcript="",
+                    detected_language=None,
+                    language_confidence=None,
+                    duration_seconds=request.duration_seconds,
+                    provider_name=PROVIDER_NAME,
+                    model_name=self.model_name,
+                    correlation_id=request.correlation_id,
+                )
+            language = request.language_hint or self._configuration.preferred_language
             segments, information = self._model.transcribe(
                 audio,
-                language=request.language_hint,
+                language=language,
                 task=request.task.value,
                 vad_filter=False,
+                without_timestamps=request.duration_seconds <= 25,
+                # Supply spelling context only. Never prime action commands or
+                # an affirmative response that could be mistaken for consent.
+                initial_prompt=(
+                    _SPELLING_HINTS.get(language)
+                    if request.task.value == "transcribe"
+                    else None
+                ),
                 beam_size=self._configuration.beam_size,
                 temperature=float(self._configuration.temperature),
                 condition_on_previous_text=(
@@ -186,7 +288,9 @@ class FasterWhisperSTTProvider:
             return STTTranscriptionResult(
                 transcript=transcript,
                 detected_language=(information.language or None),
-                language_confidence=information.language_probability,
+                language_confidence=(
+                    information.language_probability if language is None else None
+                ),
                 duration_seconds=request.duration_seconds,
                 provider_name=PROVIDER_NAME,
                 model_name=self.model_name,
@@ -216,16 +320,14 @@ def _convert_pcm_to_provider_audio(
     if request.sample_rate == PROVIDER_SAMPLE_RATE:
         return np.ascontiguousarray(samples, dtype=np.float32)
 
-    source_positions = np.arange(samples.size, dtype=np.float64)
-    output_size = max(
-        1,
-        round(samples.size * PROVIDER_SAMPLE_RATE / request.sample_rate),
-    )
-    target_positions = np.linspace(
-        0,
-        max(0, samples.size - 1),
-        output_size,
-        dtype=np.float64,
-    )
-    resampled = np.interp(target_positions, source_positions, samples)
-    return np.ascontiguousarray(resampled, dtype=np.float32)
+    # PyAV ships with faster-whisper. Its low-pass filter prevents a 48 kHz
+    # microphone's high-frequency noise from aliasing into the speech band.
+    import av
+
+    frame = av.AudioFrame.from_ndarray(samples[None, :], format="flt", layout="mono")
+    frame.sample_rate = round(request.sample_rate)
+    converter = av.AudioResampler(format="flt", layout="mono", rate=PROVIDER_SAMPLE_RATE)
+    frames = converter.resample(frame) + converter.resample(None)
+    if not frames:
+        return np.empty(0, dtype=np.float32)
+    return np.concatenate([output.to_ndarray().reshape(-1) for output in frames])

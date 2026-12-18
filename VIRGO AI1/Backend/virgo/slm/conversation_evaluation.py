@@ -75,15 +75,17 @@ def evaluate_outputs(outputs: dict[str, str]) -> dict:
     }
 
 
-def generate_outputs(model, tokenizer) -> dict[str, str]:
+def generate_outputs(model, tokenizer, cases=FIXED_EVALUATION_CASES) -> dict[str, str]:
     import torch
+    from virgo.slm.companion import LOCAL_INSTRUCTION
 
     outputs = {}
     model.eval()
     device = next(model.parameters()).device
-    for case in FIXED_EVALUATION_CASES:
+    for case in cases:
         prompt_ids = tokenizer.apply_chat_template(
-            [{"role": "user", "content": case["prompt"]}],
+            [{"role": "system", "content": LOCAL_INSTRUCTION},
+             {"role": "user", "content": case["prompt"]}],
             tokenize=True,
             add_generation_prompt=True,
             return_tensors="pt",

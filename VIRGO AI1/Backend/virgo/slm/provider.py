@@ -133,7 +133,7 @@ class VirgoSLMProvider(LLMProviderProtocol):
         started = perf_counter()
         try:
             text = self._get_runtime().generate(
-                _prompt(request),
+                request.prompt if self._local_transformers_manifest() else _prompt(request),
                 generation=self._generation_for_request(request),
             )
         except Exception as error:
@@ -161,7 +161,7 @@ class VirgoSLMProvider(LLMProviderProtocol):
         self._require_model(request.model)
         try:
             for delta in self._get_runtime().stream(
-                _prompt(request),
+                request.prompt if self._local_transformers_manifest() else _prompt(request),
                 generation=self._generation_for_request(request),
                 cancellation=cancellation,
             ):
@@ -268,6 +268,8 @@ class VirgoSLMProvider(LLMProviderProtocol):
             else base.max_new_tokens
         )
         return generation_type(
+            **({"system_instruction": request.system_instruction}
+               if self._local_transformers_manifest() else {}),
             temperature=request.temperature,
             top_k=base.top_k,
             top_p=base.top_p,

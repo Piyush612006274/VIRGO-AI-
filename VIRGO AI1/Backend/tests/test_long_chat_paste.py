@@ -55,6 +55,7 @@ def test_send_button_path_sends_complete_pasted_content(app):
     controller = SimpleNamespace(
         screens=SimpleNamespace(conversation=view), _chat_image_path=None,
         _route_repository_request=lambda text: False, _route_navigation_request=lambda text: False,
+        _route_self_build_decision=lambda text: False,
         _route_self_build_request=lambda text: False,
         _live_enabled=False, _voice_mode_enabled=False, _active_correlation_id=None, _recognizing=False,
         _settings=SimpleNamespace(local_llm_model='gemini'),

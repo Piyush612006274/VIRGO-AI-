@@ -20,19 +20,32 @@ from virgo.providers.llm.virgo_slm_provider import VirgoSLMProvider
 from virgo.contracts.models import LLMRequest
 
 from virgo.providers.llm.gemini_provider import GeminiLLMProvider
-cloud = bool(os.getenv("GEMINI_API_KEY", "").strip())
-generation = "gemini_generation" if cloud else "local_generation"
-provider = GeminiLLMProvider() if cloud else VirgoSLMProvider(ROOT / "Database" / "models" / "virgo-slm")
+from virgo.slm.native import NativeProvider, native_mode
+native = NativeProvider(ROOT / "Database" / "models" / "virgo-native")
+use_native = native_mode()
+cloud = not use_native and bool(os.getenv("GEMINI_API_KEY", "").strip())
+generation = "native_generation" if use_native else "gemini_generation" if cloud else "local_generation"
+provider = native if use_native else GeminiLLMProvider() if cloud else VirgoSLMProvider(ROOT / "Database" / "models" / "virgo-slm")
 model = provider.model if cloud else provider.model_name
 result = {generation: False, "ui_chat": False, "voice_end": False,
           "floating_quick_chat": False, "sqlite_created": False,
           "live_api_error": None}
 try:
-    assert provider.health_check()
+    assert provider.health_check(), "Run Train-VIRGO.ps1 first." if use_native else "Provider unavailable."
     reply = provider.generate(
-        LLMRequest(prompt="Say hello briefly.", model=model, max_tokens=512)
+        LLMRequest(prompt="France ka capital kaunsa hai?" if use_native else "Say hello briefly.",
+                   model=model, max_tokens=512)
     )
     assert reply.text.strip()
+    if use_native:
+        assert "Paris" in reply.text
+        if native._verified(native._version()).get("revision", 1) >= 2:
+            assert native._load()[2] is None
+            general = provider.generate(LLMRequest(
+                prompt="Explain what a queue does.", model=model, max_tokens=128,
+            ))
+            assert "first in" in general.text.casefold()
+            result["neural_general"] = True
     result[generation] = True
 except Exception as error:
     result["live_api_error"] = f"{type(error).__name__}: {str(error)[:180]}"
@@ -42,9 +55,13 @@ except Exception as error:
 print("Configured model generation passed", flush=True)
 app = QApplication([])
 test_directory = TemporaryDirectory(prefix="virgo-smoke-")
-from pathlib import Path
-
 test_data = Path(test_directory.name)
+if use_native:
+    import shutil
+    source = native._version()
+    target = test_data / "models" / "virgo-native"
+    shutil.copytree(source, target / "versions" / source.name)
+    (target / "active.txt").write_text(source.name, encoding="ascii")
 window = VirgoMainWindow(
     AppSettings(data_directory=test_data),
     controller_factory=partial(DesktopApplicationController, auto_voice=False),
@@ -70,10 +87,10 @@ def poll():
     ):
         assert controller.screens.settings.model.currentText() == model
         if model.startswith("gemini-"):
-            assert view.model_label.text() == model
+            assert view.model_label.text() == "Gemini"
         controller.save_selected_settings()
         view.floating_assistant.input.setPlainText(
-            "Who developed you?"
+            "France ki rajdhani bata dogi?" if use_native else "Who developed you?"
         )
         view.floating_assistant.submit()
         sent = True
@@ -83,6 +100,8 @@ def poll():
             result["ui_chat"] = text.count("Virgo:") == 1 and all(
                 bubble.text.strip() for bubble in view._message_bubbles
             )
+            if use_native:
+                result["ui_chat"] &= "Paris" in text and not controller._live_enabled
             result["floating_quick_chat"] = (
                 bool(view.floating_assistant.preview.text())
                 and view.floating_assistant.preview.text()
@@ -95,6 +114,14 @@ def poll():
                 and not controller.hands_free.running
                 and not view.microphone.isChecked()
             )
+            if use_native:
+                view.text_input.setText("/train status")
+                controller.send_text()
+                result["workspace_status"] = (
+                    not controller._training_active
+                    and not view.text_input.text()
+                    and controller._native_panel.summary.text() in view.transcript.toPlainText()
+                )
             window.grab().save(str(ROOT / "Backend/live-ui-test.png"))
             app.quit()
     if monotonic() - started > 90:
@@ -112,5 +139,5 @@ result["sqlite_created"] = (test_data / "sessions/virgo.sqlite3").exists()
 print(json.dumps(result), flush=True)
 assert all(result[key] for key in (
     generation, "ui_chat", "floating_quick_chat", "voice_end", "sqlite_created"
-)), "Live integration check failed"
+)) and result.get("workspace_status", True), "Live integration check failed"
 

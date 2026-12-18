@@ -1,7 +1,7 @@
 """Lightweight presentation-only Stage 1 desktop surfaces."""
 
+import os
 import re
-import sys
 from collections.abc import Iterable
 from math import ceil
 
@@ -232,9 +232,20 @@ class _ConversationSelection(QObject):
             return False
         if kind == QEvent.Type.MouseMove and not self.dragging:
             return False
-        parts = self._parts()
-        targets = [widget.viewport() for _, widget in parts]
-        if kind == QEvent.Type.MouseButtonPress and watched in targets:
+        # The filter is global so a drag can finish outside the window. Avoid
+        # walking the conversation for every keystroke in a composer or the sidebar.
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+            if not isinstance(watched, QWidget) or not self.conversation.chat_content.isAncestorOf(watched):
+                return False
+            if kind == QEvent.Type.KeyPress and not (
+                event.matches(QKeySequence.StandardKey.Copy) or event.matches(QKeySequence.StandardKey.SelectAll)
+            ):
+                return False
+            if not any(watched is widget.viewport() or (
+                kind == QEvent.Type.KeyPress and watched is widget
+            ) for _, widget in self._parts()):
+                return False
+        if kind == QEvent.Type.MouseButtonPress:
             if event.button() == Qt.MouseButton.LeftButton:
                 self.clear()
                 self.anchor = self.end = self._hit(event.globalPosition().toPoint())
@@ -260,9 +271,7 @@ class _ConversationSelection(QObject):
             self.dragging = False
             self.timer.stop()
             return True
-        if kind == QEvent.Type.KeyPress and any(
-            watched is widget or watched is widget.viewport() for _, widget in parts
-        ):
+        if kind == QEvent.Type.KeyPress:
             if event.matches(QKeySequence.StandardKey.Copy):
                 text = self.selected_text()
                 if text:
@@ -282,9 +291,12 @@ class _CloseFloatingAssistantOnWindowClose(QObject):
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Close:
-            self.conversation._closing = True
             if watched is not self.floating_assistant:
+                self.conversation._closing = True
                 self.floating_assistant.close()
+        elif event.type() == QEvent.Type.Move and watched is not self.floating_assistant:
+            if self.conversation._workspace_active and self.conversation.isVisible():
+                self.conversation._position_floating_orb()
         elif event.type() == QEvent.Type.WindowActivate:
             if (
                 watched is not self.floating_assistant
@@ -292,6 +304,9 @@ class _CloseFloatingAssistantOnWindowClose(QObject):
             ):
                 self.conversation._set_workspace_active(True)
         elif event.type() == QEvent.Type.WindowDeactivate:
+            if watched is self.floating_assistant and self.floating_assistant._mode == "workspace":
+                if self.conversation.body.currentIndex() == 0 or not self.conversation.isVisible():
+                    return False
             QTimer.singleShot(0, self.conversation._sync_workspace_active_from_focus)
         return False
 
@@ -364,7 +379,11 @@ class _MessageRow(QWidget):
         if self.user:
             layout.addStretch(1)
         else:
-            mark = QLabel("✳")
+            mark = QLabel()
+            mark.setPixmap(_dashboard_icon(
+                "M12 2v20 M2 12h20 M5 5l14 14 M19 5 5 19", "#c8b8ff"
+            ).pixmap(16, 16))
+            mark.setAccessibleName("Virgo")
             mark.setObjectName("assistantMessageMark")
             mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
             mark.setFixedSize(28, 28)
@@ -499,18 +518,62 @@ class _MessageBubble(QFrame):
         view._measure()
 
 
+def _label(text: str, style: str = "sectionTitle") -> QLabel:
+    label = QLabel(text)
+    label.setObjectName(style)
+    label.setWordWrap(True)
+    return label
+
+
+def _panel(title: str, *items) -> QFrame:
+    """Keep related controls together, preserving controller-owned widgets."""
+    panel = QFrame()
+    panel.setObjectName("workPanel")
+    panel.setAccessibleName(title)
+    layout = QVBoxLayout(panel)
+    layout.setContentsMargins(16, 14, 16, 16)
+    layout.setSpacing(10)
+    layout.addWidget(_label(title, "panelTitle"))
+    for item in items:
+        if isinstance(item, QWidget):
+            layout.addWidget(item)
+        else:
+            layout.addLayout(item)
+    return panel
+
+
+def _form() -> QFormLayout:
+    form = QFormLayout()
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    form.setHorizontalSpacing(20)
+    form.setVerticalSpacing(10)
+    return form
+
+
 class _LabeledView(QWidget):
-    def __init__(self, title: str, description: str) -> None:
+    def __init__(self, title: str, description: str, category: str = "Workspace") -> None:
         super().__init__()
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setAccessibleName(title)
         layout = QVBoxLayout(self)
-        heading = QLabel(title)
-        heading.setObjectName("screenTitle")
-        heading.setStyleSheet("font-size: 18px; font-weight: 600;")
-        detail = QLabel(description)
-        detail.setWordWrap(True)
-        layout.addWidget(heading)
-        layout.addWidget(detail)
+        layout.setContentsMargins(24, 18, 24, 22)
+        layout.setSpacing(12)
+        row = QHBoxLayout()
+        row.addWidget(_label(category.upper(), "screenCategory"))
+        row.addStretch()
+        self.switch_view = QPushButton("Switch view    Ctrl+K")
+        self.switch_view.setIcon(_dashboard_icon("M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z", "#b9a8ff"))
+        self.switch_view.setObjectName("switchView")
+        self.switch_view.setAccessibleName("Switch dashboard")
+        row.addWidget(self.switch_view)
+        layout.addLayout(row)
+        intro = QVBoxLayout()
+        intro.setSpacing(4)
+        intro.addWidget(_label(title, "screenTitle"))
+        intro.addWidget(_label(description, "screenDescription"))
+        layout.addLayout(intro)
         self.content_layout = layout
 
 
@@ -522,7 +585,8 @@ class OnboardingView(_LabeledView):
         )
         self.readiness = QListWidget()
         self.continue_button = QPushButton("Continue to Conversation")
-        self.content_layout.addWidget(self.readiness, stretch=1)
+        self.continue_button.setObjectName("primary")
+        self.content_layout.addWidget(_panel("Device readiness", self.readiness), stretch=1)
         self.content_layout.addWidget(self.continue_button)
 
     def set_readiness(self, results: Iterable[tuple[str, str]]) -> None:
@@ -598,13 +662,60 @@ def _dashboard_icon(path: str, color: str = "#f5f5f5") -> QIcon:
     return icon
 
 
+class _QuickAction(QPushButton):
+    """Show the action description only when the dashboard has room."""
+
+    def __init__(self, title, detail, icon):
+        super().__init__()
+        self.setObjectName("quickAction")
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(detail)
+        self.setToolTip(detail)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 7, 10, 7)
+        row.setSpacing(8)
+        mark = QLabel()
+        mark.setPixmap(icon.pixmap(21, 21))
+        row.addWidget(mark)
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        self.title = QLabel(title)
+        self.title.setObjectName("actionTitle")
+        self.detail = QLabel(detail)
+        self.detail.setObjectName("actionDetail")
+        self.detail.hide()
+        for label in (self.title, self.detail):
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            text.addWidget(label)
+        for label in (mark, self.title, self.detail):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        row.addLayout(text, 1)
+
+    def set_large(self, large):
+        self.detail.setVisible(large)
+        self.setFixedHeight(72 if large else 50)
+
+
+class _VoiceStatus(QLabel):
+    """Keep the home and active chat status in step with controller updates."""
+
+    changed = Signal(str)
+
+    def setText(self, text):
+        super().setText(text)
+        self.changed.emit(text)
+
+
 class ConversationView(QWidget):
     """Reference-inspired listening dashboard with controller-compatible controls."""
 
     quick_message_requested = Signal(str)
+    model_requested = Signal(str)
     quick_new_chat_requested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, *, embedded: bool = False) -> None:
         super().__init__()
         self._can_chat = self._can_ptt = self._can_voice = False
         self.setObjectName("voiceFirstDashboard")
@@ -620,10 +731,15 @@ class ConversationView(QWidget):
         self._streaming_bubble: _MessageBubble | None = None
         self._live_bubbles = {}
         self._message_bubbles: list[_MessageBubble] = []
+        self._earlier_messages: list[tuple[str, str]] = []
+        self._earlier_button = None
+        self._orb_position_timer = QTimer(self)
+        self._orb_position_timer.setSingleShot(True)
+        self._orb_position_timer.timeout.connect(self._position_floating_orb)
         self._selection = _ConversationSelection(self)
         self.text_input = _ComposerInput(self)
         self.text_input.setObjectName("conversationInput")
-        self.text_input.setPlaceholderText("Message Virgo… Write or paste a detailed request")
+        self.text_input.setPlaceholderText("Message Virgo…")
         self.send = QPushButton("", self)
         self.send.setIcon(_dashboard_icon("M3 10 21 3 14 21 11 13 3 10 M11 13 21 3", "#080808"))
         self.send.setObjectName("sendButton")
@@ -666,12 +782,16 @@ class ConversationView(QWidget):
         self.floating_assistant.set_microphone_enabled(self.microphone.isChecked())
         self._orb_expanded = False
         self._floating_owner = None
-        self._workspace_active = False
+        # Embedded shells start on Home. Do not show a floating utility
+        # window and let it take focus before the main window opens.
+        self._workspace_active = embedded
         self._closing = False
         self._desktop_panel_position = None
         self._workspace_orb_position = None
         self.reduced_motion.toggled.connect(self.core.set_reduced_motion)
-        self.voice_state = QLabel("Ready", self)
+        self.voice_state = _VoiceStatus("Ready", self)
+        self.voice_state.setTextFormat(Qt.TextFormat.PlainText)
+        self.voice_state.setWordWrap(True)
         self.voice_state.setObjectName("orbState")
         self.voice_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.voice_mode = QCheckBox(self)
@@ -692,23 +812,41 @@ class ConversationView(QWidget):
         root.setSpacing(0)
         self.sidebar = QFrame()
         self.sidebar.setObjectName("listeningSidebar")
-        self.sidebar.setFixedWidth(260)
+        self.sidebar.setFixedWidth(238)
         self.sidebar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(14, 14, 14, 14)
         side.setSpacing(3)
-        brand = QLabel("Virgo")
-        brand.setObjectName("listeningBrand")
-        side.addWidget(brand)
-        side.addSpacing(12)
-        self.new_chat = QPushButton("+   New chat")
-        self.new_chat.setObjectName("sideNav")
+        brand = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(_dashboard_icon(
+            "M2 4l9 17 4-8 M8 4l4 8 2-4 M18 2l1.5 4L23 7.5 19.5 9 18 13l-1.5-4L13 7.5 16.5 6z", "#b9a5ff"
+        ).pixmap(30, 30))
+        brand.setSpacing(9)
+        brand.addWidget(logo)
+        wordmark = QLabel("Virgo")
+        wordmark.setObjectName("listeningBrand")
+        brand.addWidget(wordmark)
+        brand.addStretch()
+        self.switch_view = QPushButton()
+        self.switch_view.setObjectName("iconButton")
+        self.switch_view.setIcon(_dashboard_icon("M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14 M15 15l6 6", "#c5c5e3"))
+        self.switch_view.setAccessibleName("Switch dashboard")
+        self.switch_view.setToolTip("Switch dashboard (Ctrl+K)")
+        brand.addWidget(self.switch_view)
+        side.addLayout(brand)
+        side.addSpacing(10)
+        self.new_chat = QPushButton("New chat")
+        self.new_chat.setIcon(_dashboard_icon("M5 12h14 M12 5v14", "#221839"))
+        self.new_chat.setObjectName("newChat")
         side.addWidget(self.new_chat)
+        side.addSpacing(7)
         self.nav_buttons = {}
         for label, target, icon in (
             ("Chat", "Conversation", "M3 4h18v12H9l-6 4z"),
             ("Projects", "Projects", "M3 5h8l2 2h8v13H3z"),
             ("Tasks", "Personal AI", "M3 3h18v18H3z M7 12l3 3 7-7"),
+            ("Training", "Learning", "M3 18h18 M4 14l5-5 4 4 7-8 M14 5h6v6"),
             ("Memory", "Learning", "M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5"),
             ("Tools", "Creation", "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
             ("Cybersecurity", "Security", "M12 3 20 6v5c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6z M9 12l2 2 4-4"),
@@ -717,8 +855,8 @@ class ConversationView(QWidget):
             ("Settings", "Settings", "M12 2v4 M12 18v4 M2 12h4 M18 12h4 M5 5l3 3 M16 16l3 3 M19 5l-3 3 M8 16l-3 3 M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0"),
         ):
             button = QPushButton(label)
-            button.setIcon(_dashboard_icon(icon))
-            button.setIconSize(QSize(18, 18))
+            button.setIcon(_dashboard_icon(icon, "#b8b6df"))
+            button.setIconSize(QSize(20, 20))
             button.setObjectName("sideNav")
             button.setProperty("active", target == "Conversation")
             button.setAccessibleName(f"Open {label}")
@@ -726,6 +864,7 @@ class ConversationView(QWidget):
                 "Chat": "Ask Virgo questions or continue a conversation.",
                 "Projects": "Group chats and project instructions.",
                 "Tasks": "See what Virgo is working on.",
+                "Training": "Review examples, train Virgo and inspect prior runs.",
                 "Memory": "Manage what Virgo remembers.",
                 "Tools": "Connect and manage Virgo's abilities.",
                 "Cybersecurity": "Check a system you own or are authorized to assess.",
@@ -741,45 +880,41 @@ class ConversationView(QWidget):
         side.addSpacing(8)
         divider = QFrame()
         divider.setFixedHeight(1)
-        divider.setStyleSheet("background: #34353a; border: none;")
+        divider.setStyleSheet("background: #303247; border: none;")
         side.addWidget(divider)
         recent_heading = QLabel("RECENT CHATS")
         recent_heading.setObjectName("recentHeading")
-        recent_heading.setStyleSheet(
-            "color: #9295a0; font-size: 11px; font-weight: 700; "
-            "padding: 8px 3px 3px;"
-        )
         side.addWidget(recent_heading)
         self.recent = QListWidget()
         self.recent.setObjectName("recentSessions")
-        self.recent.setMaximumHeight(160)
-        side.addWidget(self.recent)
-        self.view_all = QPushButton("View All >")
+        self.recent.setMinimumHeight(20)
+        self.recent.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.recent.setAccessibleName("Recent conversations")
+        side.addWidget(self.recent, 1)
+        self.view_all = QPushButton("All conversations   →")
         self.view_all.setObjectName("plainButton")
         side.addWidget(self.view_all)
-        side.addStretch(1)
         self.profile = QPushButton("Piyush")
+        self.profile.setIcon(_dashboard_icon("M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8 M4 21c0-4 3-7 8-7s8 3 8 7", "#b7a5ff"))
+        self.profile.setToolTip("Profile and settings")
         self.profile.setObjectName("profileButton")
         side.addWidget(self.profile)
 
 
         main = QFrame()
         main.setObjectName("listeningMain")
-        main.setStyleSheet("QFrame#listeningMain { background: #111214; }")
         content = QVBoxLayout(main)
         content.setContentsMargins(20, 10, 20, 14)
         header = QHBoxLayout()
-        self.collapse = QPushButton("‹")
+        self.collapse = QPushButton()
+        self.collapse.setIcon(_dashboard_icon("M3 4h18v16H3z M9 4v16", "#bfb9dc"))
         self.collapse.setToolTip("Show or hide sidebar")
         self.collapse.setAccessibleName("Toggle navigation")
         self.collapse.setObjectName("iconButton")
         header.addWidget(self.collapse)
         self.chat_heading = QLabel("Chat")
         self.chat_heading.setObjectName("chatHeading")
-        self.chat_heading.setStyleSheet(
-            "background: transparent; color: #f0f0f3; font-size: 15px; "
-            "font-weight: 600; padding: 5px 8px;"
-        )
         header.addWidget(self.chat_heading)
         header.addStretch(1)
         self.copy_chat = QPushButton("Copy chat")
@@ -791,7 +926,23 @@ class ConversationView(QWidget):
         self.model_label.setObjectName("modelButton")
         self.model_label.setIcon(_dashboard_icon("M6 9L12 15L18 9"))
         self.model_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.model_label.setStyleSheet("QPushButton#modelButton { background: #222329; border: 1px solid #41424d; border-radius: 9px; padding: 6px 10px; } QPushButton#modelButton:hover { background: #353442; }")
+        self.model_menu = QMenu(self.model_label)
+        self.model_menu.setMinimumWidth(190)
+        self.model_menu.setStyleSheet("""
+            QMenu { background: #191b29; border: 1px solid #41435b; color: #eef0fc;
+                    padding: 5px; border-radius: 10px; }
+            QMenu::item { padding: 10px 18px 10px 28px; border-radius: 6px; }
+            QMenu::item:selected { background: #383452; }
+            QMenu::item:disabled { color: #9799b4; }
+        """)
+        self.native_model_action = self.model_menu.addAction("Virgo Native")
+        self.gemini_model_action = self.model_menu.addAction("Gemini")
+        for action in self.model_menu.actions():
+            action.setCheckable(True)
+            action.setEnabled(False)
+        self.native_model_action.triggered.connect(lambda: self.model_requested.emit("native"))
+        self.gemini_model_action.triggered.connect(lambda: self.model_requested.emit("gemini"))
+        self.model_label.clicked.connect(self._open_model_menu)
         header.addWidget(self.model_label)
         self.notifications = QPushButton()
         self.notifications.setIcon(_dashboard_icon("M4 17h16l-2-4V9a6 6 0 0 0-12 0v4z M10 20h4"))
@@ -799,48 +950,53 @@ class ConversationView(QWidget):
         self.notifications.setObjectName("iconButton")
         header.addWidget(self.notifications)
         content.addLayout(header)
+        self.chat_status = QLabel()
+        self.chat_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.chat_status.setWordWrap(True)
+        self.chat_status.setStyleSheet("background: transparent; color: #c5bfd4;")
+        self.chat_status.hide()
+        content.addWidget(self.chat_status)
         self.body = QStackedWidget()
+        self.body.currentChanged.connect(lambda i: self.chat_heading.setText("Chat" if i else "Home"))
+        self.chat_heading.setText("Home")
+        self.voice_state.changed.connect(self._update_chat_status)
+        self.body.currentChanged.connect(lambda _: self._update_chat_status(self.voice_state.text()))
         self.body.currentChanged.connect(lambda index: self.copy_chat.setVisible(index == 1))
         home = QWidget()
         home.setObjectName("listeningHome")
         home_layout = QVBoxLayout(home)
+        home_layout.setContentsMargins(5, 4, 5, 6)
         home_layout.addStretch(1)
         center = QVBoxLayout()
         center.setSpacing(6)
         self.home_orb_layout = center
         center.addWidget(self.core, alignment=Qt.AlignmentFlag.AlignHCenter)
         center.addWidget(self.voice_state)
-        subtitle = QLabel("Ask anything or speak to Virgo")
-        subtitle.setObjectName("listeningSubtitle")
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        center.addWidget(subtitle)
-        center.addSpacing(6)
-        prompt = QLabel("How can I help you today?")
-        prompt.setObjectName("listeningPrompt")
+        prompt = _label("How can I help you today?", "listeningPrompt")
         prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        prompt.setWordWrap(True)
         center.addWidget(prompt)
+        subtitle = _label("Type a message or start a voice conversation.", "listeningSubtitle")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.home_subtitle = subtitle
+        center.addWidget(subtitle)
         home_layout.addLayout(center)
-        home_layout.addSpacing(22)
+        home_layout.addSpacing(12)
         actions_panel = QWidget()
+        actions_panel.setObjectName("quickActionsPanel")
+        actions_panel.setStyleSheet("QWidget#quickActionsPanel { background: transparent; }")
         actions_panel.setMaximumWidth(860)
         actions = QGridLayout(actions_panel)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
         self.quick_actions = {}
-        for index, (icon, title, detail, target) in enumerate((("M8 5 2 12 8 19 M16 5l6 7-6 7 M14 3l-4 18", "Write or Fix Code", "Write, fix, explain", "Creation"),
-                                            ("M4 4h16v13H4z M4 17l-3 4h22l-3-4", "Desktop Control", "Open apps, manage", "Personal AI"),
-                                            ("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 4-6 16 0 20 6-4 6-16 0-20", "Browse the Web", "Search without changing your browser tab", "Web Search"),
-                                            ("M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5", "Plan & Manage", "Tasks, notes, reminders", "Personal AI"),
-                                            ("M12 3 20 6v5c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6z M9 12l2 2 4-4", "Check Security", "Review an authorized project", "Security"),
-                                            ("M12 3v18 M3 12h18 M5 5l14 14 M19 5 5 19", "Improve Virgo", "Review a safe code change", "Learning")), 1):
-            button = QPushButton(title.replace(chr(38), chr(38) * 2))
-            button.setIcon(_dashboard_icon(icon))
-            button.setIconSize(QSize(18, 18))
-            button.setObjectName("quickAction")
-            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            button.setToolTip(detail)
-            button.setAccessibleName(title)
+        for index, (icon, title, detail, target) in enumerate((("M8 5 2 12 8 19 M16 5l6 7-6 7 M14 3l-4 18", "Write or Fix Code", "Review a change or a fix", "Creation"),
+                                            ("M4 4h16v13H4z M4 17l-3 4h22l-3-4", "Desktop Control", "Plan a desktop task", "Personal AI"),
+                                            ("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 4-6 16 0 20 6-4 6-16 0-20", "Browse the Web", "Start a search in chat", "Web Search"),
+                                            ("M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5", "Plan & Manage", "Set a goal or preference", "Personal AI"),
+                                            ("M12 3 20 6v5c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6z M9 12l2 2 4-4", "Check Security", "Review a local project", "Security"),
+                                            ("M12 3v18 M3 12h18 M5 5l14 14 M19 5 5 19", "Improve Virgo", "Train, build and review", "Learning")), 1):
+            accent = ("#b6a4ff", "#8ec6ff", "#81dfd3", "#f5c681", "#94e8be", "#f4abd7")[index - 1]
+            button = _QuickAction(title, detail, _dashboard_icon(icon, accent))
             self.quick_actions[title] = (button, target)
             actions.addWidget(button, (index - 1) // 3, (index - 1) % 3)
         actions_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -889,18 +1045,18 @@ class ConversationView(QWidget):
         self.chat_page = QWidget()
         self.chat_page.setObjectName("chatPage")
         self.chat_page.setStyleSheet("""
-QWidget#chatPage, QStackedWidget#chatDisplay, QWidget#expandedOrbPage { background: #111214; }
+QWidget#chatPage, QStackedWidget#chatDisplay, QWidget#expandedOrbPage { background: #101119; }
 QScrollArea#chatHistory { background: transparent; border: 0; }
-QScrollArea#chatHistory QWidget#chatViewport, QWidget#chatContent, QWidget#readingColumn, QWidget#messageRow { background: #111214; }
-QScrollArea#chatHistory QScrollBar:vertical { background: #111214; width: 12px; margin: 3px 1px; }
+QScrollArea#chatHistory QWidget#chatViewport, QWidget#chatContent, QWidget#readingColumn, QWidget#messageRow { background: #101119; }
+QScrollArea#chatHistory QScrollBar:vertical { background: #101119; width: 12px; margin: 3px 1px; }
 QScrollArea#chatHistory QScrollBar::handle:vertical { background: #858895; border-radius: 5px; min-height: 36px; }
 QScrollArea#chatHistory QScrollBar::handle:vertical:hover { background: #b3afcc; }
 QScrollArea#chatHistory QScrollBar::add-page:vertical, QScrollArea#chatHistory QScrollBar::sub-page:vertical { background: transparent; }
 QScrollArea#chatHistory QScrollBar::add-line:vertical, QScrollArea#chatHistory QScrollBar::sub-line:vertical { height: 0; }
-QWidget#userMessage, QFrame#userMessage { background: #292a30; border: 1px solid #383941; border-radius: 17px; }
+QWidget#userMessage, QFrame#userMessage { background: #272a3f; border: 1px solid #3e4360; border-radius: 17px; }
 QWidget#assistantMessage, QFrame#assistantMessage { background: transparent; border: 0; }
 QLabel#assistantMessageMark { background: #292633; border: 1px solid #403a50; border-radius: 14px; color: #c8b8ff; font-size: 15px; font-weight: 600; }
-QLabel#messageMarkdown, QTextBrowser#messageMarkdown { background: transparent; border: 0; padding: 0; color: #eeeeF2; font-size: 16px; selection-background-color: #514873; }
+QLabel#messageMarkdown, QTextBrowser#messageMarkdown { background: transparent; border: 0; padding: 0; color: #eeeeF2; font-size: 16px; placeholder-text-color: #9a9fb7; selection-background-color: #514873; }
 QTextBrowser#messageMarkdown p { margin: 4px 0; }
 QTextBrowser#messageMarkdown pre, QPlainTextEdit#messageCode { background: #111215; border: 1px solid #32343b; border-radius: 10px; color: #e7e7ec; padding: 9px; font-family: Consolas, 'Cascadia Code', monospace; font-size: 13px; }
 QPushButton#copyMessage { background: transparent; border: 0; border-radius: 7px; padding: 3px 7px; color: #989aa4; min-height: 20px; }
@@ -945,11 +1101,11 @@ QPushButton#jumpToLatest:hover { background: #35363e; }
         composer_frame = QFrame()
         composer_frame.setObjectName("messageComposer")
         composer_frame.setStyleSheet("""
-QFrame#messageComposer { background: #1b1c20; border: 1px solid #393b43; border-radius: 18px; }
-QPushButton#composerIcon { background: #292a30; border: 0; border-radius: 11px; color: #e5e1f3; padding: 0; min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; font-size: 21px; }
+QFrame#messageComposer { background: #1b1e2b; border: 1px solid #434761; border-radius: 18px; }
+QPushButton#composerIcon { background: #272a3f; border: 0; border-radius: 11px; color: #e5e1f3; padding: 0; min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; font-size: 21px; }
 QPushButton#composerIcon:hover { background: #2b2c32; color: #f2f1f6; }
 QPlainTextEdit#conversationInput { background: transparent; border: 0; border-radius: 8px; padding: 7px 5px; color: #f1f1f4; font-size: 16px; selection-background-color: #514873; }
-QPushButton#dictateButton, QPushButton#voiceButton, QPushButton#microphoneButton, QPushButton#interruptButton, QPushButton#panelToggle { background: #26272e; border: 1px solid #40424c; border-radius: 9px; padding: 3px 7px; color: #dedee6; min-height: 28px; }
+QPushButton#dictateButton, QPushButton#voiceButton, QPushButton#microphoneButton, QPushButton#interruptButton, QPushButton#panelToggle { background: #25283a; border: 1px solid #40465d; border-radius: 9px; padding: 3px 7px; color: #dedee6; min-height: 28px; }
 QPushButton#dictateButton:hover, QPushButton#voiceButton:hover, QPushButton#microphoneButton:hover, QPushButton#interruptButton:hover, QPushButton#panelToggle:hover { background: #2b2c32; color: #f2f1f6; }
 QPushButton#interruptButton:disabled { color: #9799a5; background: #202126; }
 QPushButton#microphoneButton:checked { background: #263b35; color: #baf1d8; }
@@ -992,17 +1148,13 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         self.dictate.setToolTip("Transcribe speech into the message field")
         panel.setObjectName("panelToggle")
         panel.clicked.connect(lambda: self.body.setCurrentIndex(1 - self.body.currentIndex()))
-        toolbar = QHBoxLayout()
+        toolbar = QGridLayout()
         toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(4)
-        toolbar.addWidget(self.attach)
-        toolbar.addWidget(self.dictate)
-        toolbar.addWidget(self.microphone)
-        toolbar.addWidget(self.end_voice)
-        toolbar.addWidget(self.stop)
-        toolbar.addStretch(1)
-        toolbar.addWidget(panel)
-        toolbar.addWidget(self.send)
+        self._toolbar = toolbar
+        self._toolbar_buttons = (self.attach, self.dictate, self.microphone, self.end_voice,
+                                 self.stop, panel, self.send)
+        self._layout_toolbar()
         composer.addLayout(toolbar)
         composer_row = QHBoxLayout()
         composer_row.addStretch(1)
@@ -1012,43 +1164,100 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         self.image_attachment = QLabel()
         self.image_attachment.setObjectName("imageAttachment")
         self.image_attachment.setTextFormat(Qt.TextFormat.PlainText)
+        self.image_attachment.setWordWrap(True)
+        self.image_attachment.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.image_attachment.hide()
         composer.insertWidget(0, self.image_attachment)
-        self.pasted_text_frame = QWidget()
-        self.pasted_text_layout = QHBoxLayout(self.pasted_text_frame)
+        self.pasted_text_frame = QScrollArea()
+        self.pasted_text_frame.setFrameShape(QFrame.Shape.NoFrame)
+        self.pasted_text_frame.setWidgetResizable(True)
+        self.pasted_text_frame.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pasted_text_frame.setObjectName("pastedTextScroll")
+        self.pasted_text_frame.setStyleSheet(
+            "QScrollArea#pastedTextScroll, QWidget#pastedCards { background: transparent; }"
+        )
+        pasted_cards = QWidget()
+        pasted_cards.setObjectName("pastedCards")
+        self.pasted_text_layout = QVBoxLayout(pasted_cards)
         self.pasted_text_layout.setContentsMargins(0, 0, 0, 0)
+        self.pasted_text_layout.setSpacing(4)
+        self.pasted_text_frame.setWidget(pasted_cards)
         self.text_input.pastedTextChanged.connect(self._refresh_pasted_text_cards)
         self.pasted_text_frame.hide()
         composer.insertWidget(1, self.pasted_text_frame)
         self.orb_slot = QWidget()
+        self.orb_slot.setStyleSheet("background: transparent;")
         self.orb_slot.setFixedSize(100, 96)
         composer_row.addWidget(self.orb_slot)
         self.orb_slot.setVisible(self.body.currentIndex() == 1)
         self.body.currentChanged.connect(lambda index: self.orb_slot.setVisible(index == 1))
+        self.body.currentChanged.connect(self._layout_toolbar)
         content.addLayout(composer_row)
         root.addWidget(main, 1)
 
+
+    def _layout_toolbar(self, *_):
+        # Leave room for the longer "Stop dictation" label during recording.
+        compact = self.width() < (700 if self.body.currentIndex() else 590)
+        if getattr(self, "_compact_toolbar", None) == compact:
+            return
+        self._compact_toolbar = compact
+        for button in self._toolbar_buttons:
+            self._toolbar.removeWidget(button)
+        for column in range(8):
+            self._toolbar.setColumnStretch(column, 0)
+        if compact:
+            for index, button in enumerate(self._toolbar_buttons[:4]):
+                self._toolbar.addWidget(button, 0, index)
+            self._toolbar.addWidget(self.stop, 1, 0, 1, 2)
+            self._toolbar.addWidget(self._toolbar_buttons[5], 1, 2)
+            self._toolbar.addWidget(self.send, 1, 3, Qt.AlignmentFlag.AlignRight)
+        else:
+            for index, button in enumerate(self._toolbar_buttons):
+                self._toolbar.addWidget(button, 0, index if index < 5 else index + 1)
+            self._toolbar.setColumnStretch(5, 1)
+
+    def _update_chat_status(self, text):
+        self.chat_status.setText(text)
+        self.chat_status.setVisible(bool(text and text != "Ready") and self.body.currentIndex() == 1)
 
     def _refresh_pasted_text_cards(self):
         while self.pasted_text_layout.count():
             item = self.pasted_text_layout.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         for index, text in enumerate(self.text_input._pasted_texts):
-            preview = " ".join(text.split())[:35]
-            button = QPushButton(f"{preview}…\nPasted text · {len(text):,} characters  ×")
+            preview = " ".join(text.split())[:20].replace("&", "&&")
+            button = QPushButton(f"Pasted text · {len(text):,} chars   {preview}…   ×")
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             button.setObjectName("pastedTextCard")
             button.setToolTip("Remove this pasted text")
             button.setAccessibleName(f"Remove pasted text {index + 1}, {len(text)} characters")
             button.clicked.connect(lambda checked=False, i=index: self.text_input.remove_pasted_text(i))
             self.pasted_text_layout.addWidget(button)
         self.pasted_text_layout.addStretch(1)
+        if self.text_input._pasted_texts:
+            rows = min(2, len(self.text_input._pasted_texts))
+            card = self.pasted_text_layout.itemAt(0).widget()
+            card.ensurePolished()
+            self.pasted_text_frame.setFixedHeight(
+                rows * card.sizeHint().height() + (rows - 1) * self.pasted_text_layout.spacing()
+            )
         self.pasted_text_frame.setVisible(bool(self.text_input._pasted_texts))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, "_toolbar"):
+            self._layout_toolbar()
         if hasattr(self, "action_grid"):
-            columns = 3 if self.width() >= 760 else 2 if self.width() >= 480 else 1
+            self.home_subtitle.setVisible(self.height() >= 610)
+            large = self.height() >= 720 and self.width() >= 855
+            if large != getattr(self, "_large_actions", None):
+                self._large_actions = large
+                for button, _ in self.quick_actions.values():
+                    button.set_large(large)
+            columns = 3 if self.width() >= 540 else 2 if self.width() >= 420 else 1
             if columns != getattr(self, "_action_columns", None):
                 self._action_columns = columns
                 for index, (button, _) in enumerate(self.quick_actions.values()):
@@ -1056,7 +1265,7 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
                     self.action_grid.addWidget(button, index // columns, index % columns)
             self._size_orb()
             if hasattr(self, "orb_slot") and self._workspace_active:
-                QTimer.singleShot(0, self._position_floating_orb)
+                self._orb_position_timer.start(0)
 
     def _size_orb(self):
         if self._orb_expanded:
@@ -1066,7 +1275,7 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
             return
         if self._workspace_active and self.body.currentIndex() == 0:
             compact = self.height() < 700
-            diameter = 104 if compact else 138
+            diameter = 88 if self.height() < 610 else 104 if compact else 138
         elif self.floating_assistant._mode == "workspace":
             diameter = 84
         elif self.floating_assistant._desktop_mode == "controls":
@@ -1099,8 +1308,14 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         self.floating_assistant.raise_()
 
     def _show_workspace_orb(self):
-        if self.body.currentIndex() == 0:
+        if self.window().isVisible() and not self.isVisible():
             self.floating_assistant.hide()
+            return
+        if self.body.currentIndex() == 0:
+            return_focus = self.floating_assistant.isActiveWindow()
+            self.floating_assistant.hide()
+            if return_focus and self.window().isVisible():
+                self.window().activateWindow()
             if self.core.parentWidget() is not self.home_orb_layout.parentWidget():
                 current_parent = self.core.parentWidget()
                 if current_parent is not None and current_parent.layout() is not None:
@@ -1133,7 +1348,7 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         self.core.unsetCursor()
         self.floating_assistant.set_workspace_orb_mode()
         self.floating_assistant.place_near(self._orb_anchor())
-        QTimer.singleShot(0, self._position_floating_orb)
+        self._orb_position_timer.start(0)
         self.floating_assistant.show()
         self.floating_assistant.raise_()
 
@@ -1179,17 +1394,31 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
             return self._workspace_orb_position
         return self.orb_slot.mapToGlobal(QPoint(2, 0))
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._set_workspace_active(True)
+        self._position_floating_orb()
+
+    def hideEvent(self, event):
+        if self._workspace_active and not self._closing and self.window().isVisible():
+            return_focus = self.floating_assistant.isActiveWindow()
+            self.floating_assistant.hide()
+            if return_focus:
+                self.window().activateWindow()
+        super().hideEvent(event)
+
     def _position_floating_orb(self):
-        if not self.floating_assistant.isWindow():
+        if self._closing or not self.floating_assistant.isWindow():
             return
         owner = self.window()
+        if owner.isVisible() and not self.isVisible():
+            return
         if owner is not self._floating_owner:
             if self._floating_owner is not None:
                 self._floating_owner.removeEventFilter(self._floating_lifecycle_filter)
             owner.installEventFilter(self._floating_lifecycle_filter)
             self.floating_assistant.installEventFilter(self._floating_lifecycle_filter)
             self._floating_owner = owner
-            QTimer.singleShot(0, self._sync_workspace_active_from_focus)
         if self._workspace_active and self.body.currentIndex() == 1:
             self.floating_assistant.place_near(self._orb_anchor())
         elif not self._workspace_active:
@@ -1228,12 +1457,15 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         return bubble
 
     def _copy_chat(self) -> None:
-        QApplication.clipboard().setText("\n\n".join(
-            f"{bubble.role}:\n{bubble.text}" for bubble in self._message_bubbles
-        ))
+        messages = [*self._earlier_messages, *((b.role, b.text) for b in self._message_bubbles)]
+        QApplication.clipboard().setText("\n\n".join(f"{role}:\n{text}" for role, text in messages))
 
     def _clear_message_bubbles(self) -> None:
+        self._selection.dragging = False
+        self._selection.timer.stop()
         self._selection.clear()
+        self._earlier_messages.clear()
+        self._earlier_button = None
         self._live_bubbles.clear()
         self._message_bubbles.clear()
         while self.chat_message_layout.count():
@@ -1261,14 +1493,42 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         if not history:
             self.body.setCurrentIndex(0)
             return
+        messages = []
         for part in re.split(r"\n\n(?=(?:User|Virgo):\n)", history):
             match = re.match(r"^(User|Virgo):\n(.*)$", part, re.S)
             if match:
-                self._add_message_bubble(match.group(1), match.group(2).rstrip())
+                messages.append((match.group(1), match.group(2).rstrip()))
+        # Keep the whole transcript for copy/export. Build rich Qt documents
+        # only for the latest page until the user asks to read further back.
+        self._earlier_messages = messages[:-30]
+        if self._earlier_messages:
+            self._earlier_button = QPushButton("Load earlier messages")
+            self._earlier_button.clicked.connect(self._load_earlier_messages)
+            self.chat_message_layout.insertWidget(0, self._earlier_button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        for role, text in messages[-30:]:
+            self._add_message_bubble(role, text)
         if not self._message_bubbles:
             self.body.setCurrentIndex(0)
         else:
             self.scroll_to_bottom()
+
+    def _load_earlier_messages(self) -> None:
+        if not self._earlier_messages:
+            return
+        page = self._earlier_messages[-30:]
+        del self._earlier_messages[-30:]
+        self._chat_auto_follow = False
+        self._chat_scroll_anchor = 0
+        bubbles = [_MessageBubble(role, text) for role, text in page]
+        for index, bubble in enumerate(bubbles, 1):
+            self.chat_message_layout.insertWidget(index, _MessageRow(bubble))
+        self._message_bubbles[:0] = bubbles
+        if not self._earlier_messages:
+            self._earlier_button.hide()
+            self._earlier_button.deleteLater()
+            self._earlier_button = None
+        self.chat_scroll.verticalScrollBar().setValue(0)
+        self._update_jump_button()
 
     def scroll_to_bottom(self) -> None:
         scroll = self.chat_scroll.verticalScrollBar()
@@ -1277,7 +1537,7 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         scroll.setValue(scroll.maximum())
         self._adjusting_chat_scroll = False
         self.jump_to_latest.hide()
-        QTimer.singleShot(0, self._position_floating_orb)
+        self._orb_position_timer.start(0)
 
     def _chat_scroll_range_changed(self, _minimum: int, maximum: int) -> None:
         scroll = self.chat_scroll.verticalScrollBar()
@@ -1297,12 +1557,30 @@ QLabel#imageAttachment { background: #25252b; border: 1px solid #393943; border-
         self.jump_to_latest.setVisible(
             self.chat_display.currentIndex() == 0 and not self._chat_auto_follow
         )
-        QTimer.singleShot(0, self._position_floating_orb)
+        self._orb_position_timer.start(0)
+
+    def _open_model_menu(self) -> None:
+        button = self.model_label
+        offset = QPoint(button.width() - self.model_menu.sizeHint().width(), button.height() + 5)
+        self.model_menu.popup(button.mapToGlobal(offset))
+
+    def set_model_choices(self, *, native: bool, gemini: bool) -> None:
+        self.native_model_action.setEnabled(native)
+        self.native_model_action.setText("Virgo Native" if native else "Virgo Native (unavailable)")
+        self.gemini_model_action.setEnabled(gemini)
+        self.gemini_model_action.setText("Gemini" if gemini else "Gemini (API key required)")
 
     def set_active_model(self, model: str | None) -> None:
         name = model or "Select model"
-        self.model_label.setText("Virgo SLM" if name.startswith("virgo-slm-") else name)
-        self.model_label.setToolTip("Open model settings")
+        native = name == "virgo-slm-native-v1"
+        gemini = name.startswith("gemini-")
+        self.native_model_action.setChecked(native)
+        self.gemini_model_action.setChecked(gemini)
+        self.model_label.setText(
+            "Virgo Native" if native else "Gemini" if gemini else
+            "Virgo SLM" if name.startswith("virgo-slm-") else name
+        )
+        self.model_label.setToolTip(f"Switch chat model · {name}")
 
     def set_model_readiness(self, models: Iterable[str]) -> None:
         values = tuple(models)
@@ -1604,18 +1882,21 @@ class ProjectsView(_LabeledView):
         self.chats = QListWidget()
         self.chats.setAccessibleName("Project chats")
         lists = QHBoxLayout()
-        lists.addWidget(self.projects, 1)
-        lists.addWidget(self.chats, 2)
+        lists.addWidget(_panel("Projects", self.projects), 2)
+        lists.addWidget(_panel("Chats in project", self.chats), 3)
         self.instructions = QTextEdit()
         self.instructions.setPlaceholderText("Project instructions for Virgo")
-        self.instructions.setMaximumHeight(110)
+        self.instructions.setMaximumHeight(98)
+        self.instructions.setAccessibleName("Project instructions")
         self.save_instructions = QPushButton("Save instructions")
         self.add_chat = QPushButton("Add current chat")
         self.remove_chat = QPushButton("Remove selected chat")
         buttons = QHBoxLayout()
         for button in (self.add_chat, self.remove_chat, self.save_instructions):
             buttons.addWidget(button)
-        self.status = QLabel("Choose or create a project.")
+        self.status = _label("Choose or create a project.", "muted")
+        self.create.setObjectName("primary")
+        self.save_instructions.setObjectName("primary")
         self.content_layout.addLayout(create_row)
         self.content_layout.addLayout(lists, 1)
         self.content_layout.addWidget(self.instructions)
@@ -1625,7 +1906,7 @@ class ProjectsView(_LabeledView):
 
 class SessionsView(_LabeledView):
     def __init__(self) -> None:
-        super().__init__("Session history", "Reopen locally persisted conversations.")
+        super().__init__("Conversations", "Search saved chats, preview messages and reopen a session.", "History")
         self.sessions = QListWidget()
         self.sessions.setAccessibleName("Session history")
         self.history = QTextEdit()
@@ -1641,21 +1922,27 @@ class SessionsView(_LabeledView):
         self.restore = QPushButton("Restore")
         self.delete = QPushButton("Delete")
         self.show_archived = QCheckBox("Show archived")
-        self.storage = QLabel("Storage usage unavailable")
+        self.storage = _label("Storage usage unavailable", "muted")
+        self.new_session.setObjectName("primary")
+        self.delete.setObjectName("danger")
+        self.history.setPlaceholderText("Select a conversation to preview its messages.")
+        self.history.setAccessibleName("Selected conversation")
+        search = QHBoxLayout()
+        search.addWidget(self.query, stretch=1)
+        search.addWidget(self.show_archived)
+        self.content_layout.addLayout(search)
         row = QHBoxLayout()
-        row.addWidget(self.sessions, stretch=1)
-        row.addWidget(self.history, stretch=2)
+        row.addWidget(_panel("Sessions", self.sessions), stretch=2)
+        row.addWidget(_panel("Preview", self.history), stretch=3)
         self.content_layout.addLayout(row, stretch=1)
         controls = QGridLayout()
-        controls.addWidget(self.query, 0, 0, 1, 3)
-        controls.addWidget(self.show_archived, 0, 3)
-        controls.addWidget(self.title, 1, 0, 1, 2)
-        controls.addWidget(self.rename, 1, 2)
-        controls.addWidget(self.new_session, 1, 3)
-        controls.addWidget(self.archive, 2, 0)
-        controls.addWidget(self.restore, 2, 1)
-        controls.addWidget(self.delete, 2, 2)
-        controls.addWidget(self.storage, 2, 3)
+        controls.addWidget(self.title, 0, 0, 1, 2)
+        controls.addWidget(self.rename, 0, 2)
+        controls.addWidget(self.new_session, 0, 3)
+        controls.addWidget(self.archive, 1, 0)
+        controls.addWidget(self.restore, 1, 1)
+        controls.addWidget(self.delete, 1, 2)
+        controls.addWidget(self.storage, 1, 3)
         self.content_layout.addLayout(controls)
 
     def set_sessions(self, titles: Iterable[str]) -> None:
@@ -1676,28 +1963,42 @@ class HealthView(_LabeledView):
 
     def __init__(self) -> None:
         super().__init__(
-            "Provider and device health",
-            "Safe readiness summaries for local Stage 1 components.",
+            "System health",
+            "Check local models, audio devices and storage before starting a task.",
+            "System",
         )
         self.results = QListWidget()
         self.results.setAccessibleName("Provider health results")
+        self.check_summary = _label("", "muted")
         self.set_results((component, "Unknown") for component in self.COMPONENTS)
-        self.refresh = QPushButton("Refresh")
-        self.content_layout.addWidget(self.results, stretch=1)
+        self.refresh = QPushButton("Refresh checks")
+        self.refresh.setObjectName("primary")
+        self.content_layout.addWidget(_panel("Components", self.check_summary, self.results), stretch=1)
         self.content_layout.addWidget(self.refresh)
 
     def set_results(self, results: Iterable[tuple[str, str]]) -> None:
         self.results.clear()
-        self.results.addItems([f"{name}: {status}" for name, status in results])
+        rows = list(results)
+        self.results.addItems([f"{name}: {status}" for name, status in rows])
+        unknown = sum(str(status).casefold() == "unknown" for _, status in rows)
+        self.check_summary.setText(
+            f"{len(rows)} components   ·   {unknown} awaiting a check" if unknown
+            else f"{len(rows)} checks reported" if rows else "No results yet"
+        )
+        for index, (_, status) in enumerate(rows):
+            ready = str(status).casefold().split(" ", 1)[0] in {"ready", "ok", "available", "healthy"}
+            tint = "#83dbbd" if ready else "#b4b6d1" if str(status).casefold() == "unknown" else "#ebc888"
+            self.results.item(index).setIcon(_dashboard_icon("M4 12l5 5L20 6" if ready else "M12 6v6 M12 17v1 M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20", tint))
 
 
 class SettingsView(_LabeledView):
     def __init__(self) -> None:
         super().__init__(
-            "Settings and voice selection",
-            "Select microphone, speaker, and Windows voice.",
+            "Settings",
+            "Choose how Virgo talks, listens and handles your data.",
+            "Preferences",
         )
-        form = QFormLayout()
+        form = _form()
         self.user_mode = QComboBox()
         self.user_mode.addItems(("Beginner", "Advanced"))
         self.user_mode.setToolTip("Changes the amount of technical detail shown; security permissions stay the same.")
@@ -1708,6 +2009,10 @@ class SettingsView(_LabeledView):
         self.reduced_motion = QCheckBox("Reduce animation and motion")
         self.reduced_motion.setToolTip("Use the orb's still image and reduce motion while preserving voice state.")
         form.addRow("Motion", self.reduced_motion)
+        self.content_layout.addWidget(_panel("Interface", form, _label(
+            "Advanced mode shows more technical detail. Permission checks stay the same.", "muted"
+        )))
+        form = _form()
         self.model = QComboBox()
         self.pipeline = QComboBox()
         self.pipeline.addItems(["Standard", "Gemini Live"])
@@ -1715,35 +2020,64 @@ class SettingsView(_LabeledView):
         self.speaker = QComboBox()
         self.voice = QComboBox()
         self.voice_status = QLabel("Voice profile not loaded")
-        self.custom_voice_status = QLabel("Custom voice cloning: NOT_CONFIGURED")
+        self.voice_status.setWordWrap(True)
+        self.custom_voice_status = _label("Voice cloning is not configured.", "muted")
         form.addRow("Local model", self.model)
         form.addRow("Voice pipeline", self.pipeline)
         form.addRow("Microphone", self.microphone)
+        self.recognition_language = QComboBox()
+        self.recognition_language.addItem("Auto detect", "auto")
+        self.recognition_language.addItem("Hindi / Hinglish", "hi")
+        self.recognition_language.addItem("English", "en")
+        self.recognition_language.setToolTip(
+            "Applies to dictation and Standard voice. Gemini Live detects its own language."
+        )
+        language = os.getenv("VIRGO_STT_LANGUAGE") or preference.value("stt_language", "auto")
+        self.recognition_language.setCurrentIndex(
+            max(0, self.recognition_language.findData(str(language).lower().strip()))
+        )
+        self.recognition_language.currentIndexChanged.connect(
+            lambda _: preference.setValue("stt_language", self.recognition_language.currentData())
+        )
+        form.addRow("Local speech language", self.recognition_language)
         form.addRow("Speaker", self.speaker)
         form.addRow("Voice", self.voice)
         form.addRow("Voice identity", self.voice_status)
         form.addRow("Custom voice", self.custom_voice_status)
+        self.content_layout.addWidget(_panel("Model and voice", form))
+        form = _form()
         self.identify_speakers = QCheckBox("Identify speakers in dictation")
-        self.identify_speakers.setChecked(True)
+        self.identify_speakers.setChecked(preference.value("identify_speakers", True, type=bool))
+        self.identify_speakers.toggled.connect(
+            lambda enabled: preference.setValue("identify_speakers", enabled)
+        )
         self.identify_speakers.setToolTip("Tentative local voice matching; not an authentication method")
         self.forget_speaker = QPushButton("Remove saved speaker profile")
         form.addRow("Speaker identification", self.identify_speakers)
+        self.forget_speaker.setObjectName("danger")
         form.addRow("Speaker profiles", self.forget_speaker)
+        self.content_layout.addWidget(_panel("Speaker profiles", form))
+        form = _form()
         self.owner_login_status = QLabel("Email login status unknown")
         self.owner_login_status.setWordWrap(True)
         form.addRow("Email login", self.owner_login_status)
         self.remote_activity_login = QPushButton("Sign in / switch activity account")
         form.addRow("Activity account", self.remote_activity_login)
         self.share_activity = QCheckBox(
-            "Share my Virgo chat/task messages with the Virgo workspace owner"
+            "Share my chat and task messages with the workspace owner"
         )
         self.share_activity.setToolTip(
             "Off by default. When enabled, each completed message pair is uploaded over HTTPS for review."
         )
-        form.addRow("Activity sharing", self.share_activity)
-        self.content_layout.addLayout(form)
-        self.content_layout.addWidget(QLabel("Beginner mode uses plain-language guidance. Advanced mode shows more diagnostics and tool details. Neither mode changes permission checks."))
+        self.content_layout.addWidget(_panel(
+            "Account and privacy", form, self.share_activity,
+            _label("Sharing sends new messages and task responses to the workspace owner for review.", "muted")
+        ))
         self.content_layout.addStretch()
+        for combo in self.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_options(
         self,
@@ -1767,7 +2101,8 @@ class PermissionsView(_LabeledView):
     def __init__(self) -> None:
         super().__init__(
             "Permissions",
-            "Virgo requests approval before actions that affect the system or data.",
+            "Check the controls for devices, providers and changes to your system.",
+            "Privacy",
         )
         self.summary = QListWidget()
         self.summary.addItems(
@@ -1778,20 +2113,26 @@ class PermissionsView(_LabeledView):
                 "Dangerous actions: explicit permission required",
             )
         )
-        self.content_layout.addWidget(self.summary, stretch=1)
+        self.summary.setAccessibleName("Permission boundaries")
+        self.summary.setWordWrap(True)
+        self.content_layout.addWidget(_panel("Access rules", self.summary), stretch=1)
 
 
 class DiagnosticsView(_LabeledView):
     def __init__(self) -> None:
         super().__init__(
             "Logs and diagnostics",
-            "Safe local diagnostics omit secrets, conversations, and raw audio.",
+            "Review the local system snapshot. Conversations and raw audio stay out of this view.",
+            "System",
         )
         self.output = QTextEdit()
         self.output.setReadOnly(True)
         self.output.setPlaceholderText("No diagnostic snapshot collected")
         self.refresh = QPushButton("Refresh diagnostics")
-        self.content_layout.addWidget(self.output, stretch=1)
+        self.refresh.setObjectName("primary")
+        self.output.setObjectName("codeOutput")
+        self.output.setAccessibleName("Local diagnostic snapshot")
+        self.content_layout.addWidget(_panel("Latest snapshot", self.output), stretch=1)
         self.content_layout.addWidget(self.refresh)
 
     def set_summary(self, summary: str) -> None:
@@ -1803,8 +2144,9 @@ class CreationView(_LabeledView):
 
     def __init__(self) -> None:
         super().__init__(
-            "Creation workspace",
-            "Plan and preview local changes before explicit approval and apply.",
+            "Code and build",
+            "Inspect the plan and preview before approving a change.",
+            "Tools",
         )
         self.content_layout.addWidget(
             WorkflowStepper(
@@ -1820,7 +2162,7 @@ class CreationView(_LabeledView):
                 )
             )
         )
-        form = QFormLayout()
+        form = _form()
         self.workspace = QLineEdit()
         self.workspace.setPlaceholderText("Absolute local workspace path")
         self.request = QTextEdit()
@@ -1851,25 +2193,24 @@ class CreationView(_LabeledView):
         self.validation_status = QLabel("Validation/Test: Not run")
         for button in (self.approve, self.apply, self.accept, self.rollback):
             button.setEnabled(False)
-        controls = QHBoxLayout()
-        for button in (self.approve, self.apply, self.accept, self.rollback):
-            controls.addWidget(button)
-        self.content_layout.addLayout(form)
-        self.content_layout.addWidget(self.analyze)
-        self.content_layout.addWidget(self.capability)
-        self.content_layout.addWidget(self.provider)
-        self.content_layout.addWidget(QLabel("Enriched specification / findings"))
-        self.content_layout.addWidget(self.specification)
-        self.content_layout.addWidget(QLabel("Plan"))
-        self.content_layout.addWidget(self.plan)
-        self.content_layout.addWidget(QLabel("Proposed files"))
-        self.content_layout.addWidget(self.files)
-        self.content_layout.addWidget(QLabel("Preview / diff"))
-        self.content_layout.addWidget(self.preview, stretch=1)
-        self.content_layout.addWidget(self.approval_summary)
-        self.content_layout.addLayout(controls)
-        self.content_layout.addWidget(self.validation_status)
-        self.content_layout.addWidget(self.task_status)
+        controls = QGridLayout()
+        for index, button in enumerate((self.approve, self.apply, self.accept, self.rollback)):
+            controls.addWidget(button, index // 2, index % 2)
+        self.analyze.setObjectName("primary")
+        self.rollback.setObjectName("danger")
+        self.preview.setObjectName("codeOutput")
+        self.specification.setPlaceholderText("The analysis will appear here.")
+        for info in (self.capability, self.provider, self.task_status, self.validation_status):
+            info.setObjectName("muted")
+            info.setWordWrap(True)
+        self.content_layout.addWidget(_panel("New request", form, self.analyze, self.capability, self.provider))
+        self.content_layout.addWidget(_panel("Specification", self.specification))
+        lists = QHBoxLayout()
+        lists.addWidget(_panel("Plan", self.plan))
+        lists.addWidget(_panel("Proposed files", self.files))
+        self.content_layout.addLayout(lists)
+        self.content_layout.addWidget(_panel("Preview changes", self.preview, self.approval_summary,
+                                             controls, self.validation_status, self.task_status))
 
     def set_busy(self, busy: bool) -> None:
         self.analyze.setEnabled(not busy)
@@ -1887,7 +2228,8 @@ class SecurityView(_LabeledView):
     def __init__(self) -> None:
         super().__init__(
             "Security workspace",
-            "Check a project you own or have permission to review. Virgo begins with read-only local analysis; network checks stay disabled unless separately authorized.",
+            "Only review projects you own or have permission to assess. Network checks require separate approval.",
+            "Tools",
         )
         self.content_layout.addWidget(
             WorkflowStepper(
@@ -1902,11 +2244,11 @@ class SecurityView(_LabeledView):
                 )
             )
         )
-        form = QFormLayout()
+        form = _form()
         self.workspace = QLineEdit()
         self.workspace.setPlaceholderText("Absolute authorized workspace path")
         self.ownership = QCheckBox(
-            "I own this project or have permission to assess it"
+            "I have permission to assess this project"
         )
         self.ownership.setToolTip("Confirms authorization for this local project assessment. It does not enable broad network scanning.")
         self.objective = QComboBox()
@@ -1957,7 +2299,7 @@ class SecurityView(_LabeledView):
         self.assessment_plan.setWordWrap(True)
         self.audit_status = QLabel("Assessment history: no assessment saved yet")
         self.audit_status.setWordWrap(True)
-        system_controls = QHBoxLayout()
+        system_controls = QGridLayout()
         self.diagnostics = QPushButton("Read-only system diagnostics")
         self.network_authorization = QCheckBox(
             "Authorize one localhost TCP reachability check"
@@ -1965,10 +2307,10 @@ class SecurityView(_LabeledView):
         self.network_port = QLineEdit()
         self.network_port.setPlaceholderText("localhost port")
         self.network_check = QPushButton("Check authorized localhost endpoint")
-        system_controls.addWidget(self.diagnostics)
-        system_controls.addWidget(self.network_authorization)
-        system_controls.addWidget(self.network_port)
-        system_controls.addWidget(self.network_check)
+        system_controls.addWidget(self.diagnostics, 0, 0, 1, 2)
+        system_controls.addWidget(self.network_authorization, 1, 0, 1, 2)
+        system_controls.addWidget(self.network_port, 2, 0)
+        system_controls.addWidget(self.network_check, 2, 1)
         self.network_status = QLabel("NETWORK DISABLED")
         filters = QHBoxLayout()
         self.severity_filter = QComboBox()
@@ -1996,31 +2338,28 @@ class SecurityView(_LabeledView):
         self.details.setPlaceholderText(
             "Select a finding to view redacted evidence and recommendation"
         )
-        remediation_controls = QHBoxLayout()
+        remediation_controls = QGridLayout()
         self.remediation_preview = QPushButton("Preview selected remediation")
         self.remediation_apply = QPushButton("Approve, apply, and verify")
         self.remediation_rollback = QPushButton("Rollback remediation")
         self.remediation_apply.setEnabled(False)
         self.remediation_rollback.setEnabled(False)
-        remediation_controls.addWidget(self.remediation_preview)
-        remediation_controls.addWidget(self.remediation_apply)
-        remediation_controls.addWidget(self.remediation_rollback)
+        remediation_controls.addWidget(self.remediation_preview, 0, 0, 1, 2)
+        remediation_controls.addWidget(self.remediation_apply, 1, 0)
+        remediation_controls.addWidget(self.remediation_rollback, 1, 1)
         self.remediation_status = QLabel("Remediation: no mutation approved")
-        self.content_layout.addLayout(form)
-        self.content_layout.addLayout(controls)
-        self.content_layout.addWidget(self.status)
-        self.content_layout.addWidget(self.summary)
-        self.content_layout.addWidget(self.provider)
-        self.content_layout.addWidget(self.assessment_plan)
-        self.content_layout.addWidget(self.audit_status)
-        self.content_layout.addLayout(system_controls)
-        self.content_layout.addWidget(self.network_status)
-        self.content_layout.addLayout(filters)
-        self.content_layout.addWidget(QLabel("Findings / observations / errors"))
-        self.content_layout.addWidget(self.findings, stretch=1)
-        self.content_layout.addWidget(self.details, stretch=1)
-        self.content_layout.addLayout(remediation_controls)
-        self.content_layout.addWidget(self.remediation_status)
+        self.analyze.setObjectName("primary")
+        self.cancel.setObjectName("danger")
+        self.status.setObjectName("dashboardStatus")
+        for detail in (self.provider, self.assessment_plan, self.audit_status, self.remediation_status,
+                       self.network_status, self.status):
+            detail.setWordWrap(True)
+        self.content_layout.addWidget(_panel("Project scope", form, controls))
+        self.content_layout.addWidget(_panel("Assessment", self.status, self.summary,
+                                             self.provider, self.assessment_plan, self.audit_status))
+        self.content_layout.addWidget(_panel("Local diagnostics", system_controls, self.network_status))
+        self.content_layout.addWidget(_panel("Findings", filters, self.findings, self.details))
+        self.content_layout.addWidget(_panel("Review changes", remediation_controls, self.remediation_status))
 
     def set_busy(self, busy: bool) -> None:
         self.analyze.setEnabled(not busy)
@@ -2041,23 +2380,23 @@ class LearningView(_LabeledView):
 
     def __init__(self) -> None:
         super().__init__(
-            "Learning and verified knowledge",
-            "No hidden learning: research is permissioned, evidence is reviewed, and only accepted knowledge persists.",
+            "Improve Virgo",
+            "Inspect sources, review changes and train the local language model.",
+            "Learning",
         )
-        self.content_layout.setContentsMargins(16, 16, 16, 16)
-        self.content_layout.setSpacing(10)
-        self.content_layout.addWidget(
-            WorkflowStepper(
-                (
-                    "Knowledge",
-                    "Verified knowledge",
-                    "Experience & skills",
-                    "Self-inspection",
-                    "Improvement",
-                )
-            )
-        )
-        form = QFormLayout()
+        section_links = QGridLayout()
+        self.section_links = {}
+        for index, text in enumerate(("Knowledge", "Inspection", "Review changes", "Self-build", "SLM training")):
+            action = QPushButton(text)
+            section_links.addWidget(action, index // 3, index % 3, 1, 2 if index == 4 else 1)
+            self.section_links[text] = action
+        self._section_grid = section_links
+        self._wide_sections = False
+        self.section_links["SLM training"].setObjectName("primary")
+        self.content_layout.addLayout(section_links)
+        self.knowledge_heading = _label("Knowledge sources")
+        self.content_layout.addWidget(self.knowledge_heading)
+        form = _form()
         self.topic = QLineEdit()
         self.topic.setPlaceholderText("Knowledge topic")
         self.question = QLineEdit()
@@ -2119,15 +2458,14 @@ class LearningView(_LabeledView):
         self.content_layout.addWidget(self.gap)
         self.content_layout.addWidget(self.permission)
         self.content_layout.addLayout(permission_controls)
-        self.content_layout.addWidget(QLabel("Candidate / stored claims"))
+        self.content_layout.addWidget(_label("Review claims"))
         self.content_layout.addWidget(self.claims, stretch=1)
         self.content_layout.addWidget(self.details, stretch=1)
         self.content_layout.addLayout(review_controls)
         self.content_layout.addWidget(self.status)
-        self.content_layout.addWidget(
-            QLabel("Self-inspection and improvement proposals")
-        )
-        inspection_form = QFormLayout()
+        self.inspection_heading = _label("Self-inspection")
+        self.content_layout.addWidget(self.inspection_heading)
+        inspection_form = _form()
         self.inspection_root = QLineEdit()
         self.inspection_root.setPlaceholderText("Absolute authorized repository path")
         self.inspection_authorization = QCheckBox(
@@ -2174,7 +2512,8 @@ class LearningView(_LabeledView):
         self.content_layout.addWidget(self.improvement, stretch=1)
         self.content_layout.addLayout(skill_controls)
         self.content_layout.addWidget(self.self_update_boundary)
-        self.content_layout.addWidget(QLabel("Controlled self-improvement review"))
+        self.review_heading = _label("Review proposed changes")
+        self.content_layout.addWidget(self.review_heading)
         self.self_improvement_root = QLineEdit()
         self.self_improvement_target = QLineEdit()
         self.self_improvement_baseline = QLineEdit()
@@ -2183,14 +2522,14 @@ class LearningView(_LabeledView):
         self.self_improvement_content.setPlaceholderText(
             "Exact proposed UTF-8 content for the isolated approved target"
         )
-        improvement_form = QFormLayout()
+        improvement_form = _form()
         improvement_form.addRow("Repository", self.self_improvement_root)
         improvement_form.addRow("Exact target", self.self_improvement_target)
         improvement_form.addRow("Baseline HEAD", self.self_improvement_baseline)
         improvement_form.addRow("Proposed content", self.self_improvement_content)
-        self.prepare_improvement = QPushButton("Prepare diff — NO CHANGES MADE YET")
+        self.prepare_improvement = QPushButton("Prepare diff for review")
         self.deny_improvement = QPushButton("Deny")
-        self.apply_improvement = QPushButton("Approve and apply isolated candidate")
+        self.apply_improvement = QPushButton("Approve and apply in isolation")
         self.accept_improvement = QPushButton("Accept verified candidate")
         self.rollback_improvement = QPushButton("Rollback candidate")
         self.cancel_improvement = QPushButton("Cancel at safe point")
@@ -2208,7 +2547,7 @@ class LearningView(_LabeledView):
                 self.cancel_improvement,
             )
         ):
-            improvement_controls.addWidget(button, index // 3, index % 3)
+            improvement_controls.addWidget(button, index // 2, index % 2)
         self.self_improvement_status = QLabel("APPROVAL REQUIRED — NO CHANGES MADE YET")
         self.self_improvement_status.setWordWrap(True)
         self.self_improvement_status.setSizePolicy(
@@ -2224,7 +2563,8 @@ class LearningView(_LabeledView):
         self.content_layout.addLayout(improvement_controls)
         self.content_layout.addWidget(self.self_improvement_status)
         self.content_layout.addWidget(self.self_improvement_report, stretch=1)
-        self.content_layout.addWidget(QLabel("Virgo self-build (one Python source file)"))
+        self.build_heading = _label("Self-build")
+        self.content_layout.addWidget(self.build_heading)
         self.self_build_instruction = QLineEdit()
         self.self_build_instruction.setPlaceholderText("Specific change you want Virgo to make")
         self.self_build_target = QLineEdit()
@@ -2246,8 +2586,9 @@ class LearningView(_LabeledView):
         for index, button in enumerate((self.self_build_inspect, self.self_build_plan, self.self_build_prepare,
                                         self.self_build_accept, self.self_build_reject,
                                         self.self_build_forget)):
-            build_controls.addWidget(button, index // 3, index % 3)
+            build_controls.addWidget(button, index // 2, index % 2)
         self.self_build_status = QLabel("Self-build: waiting for your command")
+        self.self_build_status.setWordWrap(True)
         self.self_build_report = QTextEdit()
         self.self_build_report.setReadOnly(True)
         self.self_build_report.setMinimumHeight(130)
@@ -2255,7 +2596,9 @@ class LearningView(_LabeledView):
         self.content_layout.addWidget(self.self_build_auto_install)
         self.content_layout.addWidget(self.self_build_status)
         self.content_layout.addWidget(self.self_build_report)
-        self.content_layout.addWidget(QLabel("Conversation SLM — explicit consent and review"))
+        self.training_heading = QLabel("Local SLM training")
+        self.training_heading.setObjectName("sectionTitle")
+        self.content_layout.addWidget(self.training_heading)
         self.conversation_learning_consent = QCheckBox(
             "Allow Virgo to save privacy-screened chat examples for my local SLM"
         )
@@ -2304,22 +2647,43 @@ class LearningView(_LabeledView):
         self.content_layout.addWidget(self.conversation_auto_training)
         self.content_layout.addWidget(self.conversation_training_paused)
         self.content_layout.addWidget(self.import_legacy_candidates)
-        self.content_layout.addWidget(QLabel("Review candidates (none are approved automatically)"))
+        self.candidates_heading = _label("Candidates awaiting review")
+        self.content_layout.addWidget(self.candidates_heading)
         self.content_layout.addWidget(self.conversation_candidates)
         self.content_layout.addWidget(self.conversation_candidate_detail)
         self.content_layout.addLayout(candidate_controls)
         self.content_layout.addWidget(self.train_conversation_slm)
-        self.content_layout.addWidget(QLabel("Adapter versions and training history"))
+        self.training_history_heading = _label("Adapter versions and training history")
+        self.content_layout.addWidget(self.training_history_heading)
         self.content_layout.addWidget(self.conversation_training_history)
         self.content_layout.addWidget(self.rollback_conversation_adapter)
         self.content_layout.addWidget(self.training_status)
         self.content_layout.addWidget(self.conversation_training_note)
-        self.content_layout.addWidget(self.train_conversation_slm)
-        self.content_layout.addWidget(self.training_status)
+        for button in (self.detect, self.inspect, self.prepare_improvement,
+                       self.self_build_plan, self.train_conversation_slm):
+            button.setObjectName("primary")
+        for button in (self.delete_conversation_candidate, self.forget, self.self_build_forget):
+            button.setObjectName("danger")
+        for note in (self.status, self.self_build_status, self.training_status, self.self_improvement_status):
+            note.setObjectName("dashboardStatus")
         for field in self.findChildren(QLineEdit):
             field.setMinimumHeight(28)
         for button in self.findChildren(QPushButton):
             button.setMinimumHeight(30)
+
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        wide = self.width() >= 795
+        if self._wide_sections == wide:
+            return
+        self._wide_sections = wide
+        for index, button in enumerate(self.section_links.values()):
+            self._section_grid.removeWidget(button)
+            if wide:
+                self._section_grid.addWidget(button, 0, index)
+            else:
+                self._section_grid.addWidget(button, index // 3, index % 3, 1, 2 if index == 4 else 1)
 
 
 class PersonalRuntimeView(_LabeledView):
@@ -2327,8 +2691,8 @@ class PersonalRuntimeView(_LabeledView):
 
     def __init__(self) -> None:
         super().__init__(
-            "Personal AI Runtime",
-            "Bounded agents, permissions, provider status, verification, and preferences.",
+            "Tasks",
+            "Plan a task, review its steps and choose which preferences to keep.",
         )
         self.objective = QLineEdit()
         self.objective.setPlaceholderText(
@@ -2349,11 +2713,11 @@ class PersonalRuntimeView(_LabeledView):
         self.preference_value.setPlaceholderText("Explicit non-sensitive preference")
         self.remember = QPushButton("Remember / correct")
         self.forget = QPushButton("Forget")
-        preference_controls = QHBoxLayout()
-        preference_controls.addWidget(self.preference_key)
-        preference_controls.addWidget(self.preference_value)
-        preference_controls.addWidget(self.remember)
-        preference_controls.addWidget(self.forget)
+        preference_controls = QGridLayout()
+        preference_controls.addWidget(self.preference_key, 0, 0)
+        preference_controls.addWidget(self.preference_value, 0, 1)
+        preference_controls.addWidget(self.remember, 1, 0)
+        preference_controls.addWidget(self.forget, 1, 1)
         self.preferences = QTextEdit()
         self.preferences.setReadOnly(True)
         self.providers = QLabel(
@@ -2361,13 +2725,15 @@ class PersonalRuntimeView(_LabeledView):
             "Browser/research/image/video: NOT_CONFIGURED"
         )
         self.providers.setWordWrap(True)
-        self.content_layout.addWidget(self.objective)
-        self.content_layout.addLayout(controls)
-        self.content_layout.addWidget(self.status)
-        self.content_layout.addWidget(self.plan, stretch=1)
-        self.content_layout.addWidget(QLabel("Inspectable preferences"))
-        self.content_layout.addLayout(preference_controls)
-        self.content_layout.addWidget(self.preferences)
+        self.plan.setPlaceholderText("Prepare a task to see its plan and required permissions.")
+        self.plan.setAccessibleName("Task plan")
+        self.preferences.setPlaceholderText("Your saved preferences will appear here.")
+        self.prepare.setObjectName("primary")
+        self.forget.setObjectName("danger")
+        self.status.setObjectName("dashboardStatus")
+        self.providers.setObjectName("muted")
+        self.content_layout.addWidget(_panel("Task plan", self.objective, controls, self.status, self.plan))
+        self.content_layout.addWidget(_panel("Saved preferences", preference_controls, self.preferences))
         self.content_layout.addWidget(self.providers)
 
 
@@ -2391,11 +2757,11 @@ class StageOneScreens(QWidget):
         "USER",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, embedded: bool = False) -> None:
         super().__init__()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.onboarding = OnboardingView()
-        self.conversation = ConversationView()
+        self.conversation = ConversationView(embedded=embedded)
         self.projects = ProjectsView()
         self.sessions = SessionsView()
         self.health = HealthView()
@@ -2427,15 +2793,28 @@ class StageOneScreens(QWidget):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.learning_scroll.setWidget(self.learning)
+        for section, heading in (
+            ("Knowledge", self.learning.knowledge_heading),
+            ("Inspection", self.learning.inspection_heading),
+            ("Review changes", self.learning.review_heading),
+            ("Self-build", self.learning.build_heading),
+            ("SLM training", self.learning.training_heading),
+        ):
+            self.learning.section_links[section].clicked.connect(
+                lambda checked=False, anchor=heading: self._show_learning_section(anchor)
+            )
         self.personal_ai = PersonalRuntimeView()
-        self.users = _LabeledView("USER", "User activity shared with your Virgo workspace")
+        self.users = _LabeledView(
+            "Users", "Review activity shared with this workspace and decide which examples to keep.",
+            "Activity",
+        )
         self.users.activity_status = QLabel(
             "Shared tester activity appears here after the owner configures the remote service."
         )
         self.users.activity_status.setWordWrap(True)
         self.users.user_list = QListWidget()
         self.users.user_list.setAccessibleName("Users sharing Virgo activity")
-        self.users.user_list.setMaximumHeight(180)
+        self.users.user_list.setMaximumHeight(140)
         self.users.message_list = QListWidget()
         self.users.message_list.setAccessibleName("Shared Virgo user messages")
         self.users.message_detail = QTextEdit()
@@ -2450,14 +2829,16 @@ class StageOneScreens(QWidget):
         decision_controls = QGridLayout()
         decision_controls.addWidget(self.users.include_in_slm, 0, 0)
         decision_controls.addWidget(self.users.exclude_from_slm, 0, 1)
+        self.users.activity_status.setObjectName("dashboardStatus")
+        self.users.include_in_slm.setToolTip("Mark this example for training review")
+        self.users.exclude_from_slm.setToolTip("Exclude this example from training")
+        self.users.refresh_activity.setObjectName("primary")
         self.users.content_layout.addWidget(self.users.activity_status)
-        self.users.content_layout.addWidget(QLabel("Users"))
-        self.users.content_layout.addWidget(self.users.user_list)
-        self.users.content_layout.addWidget(QLabel("Messages and task activity"))
-        self.users.content_layout.addWidget(self.users.message_list, stretch=1)
-        self.users.content_layout.addWidget(self.users.message_detail)
-        self.users.content_layout.addLayout(decision_controls)
         self.users.content_layout.addWidget(self.users.refresh_activity)
+        self.users.content_layout.addWidget(_panel("Shared accounts", self.users.user_list))
+        self.users.content_layout.addWidget(_panel(
+            "Messages and tasks", self.users.message_list, self.users.message_detail, decision_controls
+        ))
         self.users.content_layout.addStretch()
         self.stack = QStackedWidget()
         self.stack.setObjectName("desktopPages")
@@ -2482,7 +2863,7 @@ class StageOneScreens(QWidget):
             strict=True,
         ):
             scroll = view
-            if name in {"Creation", "Security", "Personal AI"}:
+            if name in {"Creation", "Security", "Personal AI", "Settings", "USER"}:
                 scroll = QScrollArea()
                 scroll.setWidgetResizable(True)
                 scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -2491,16 +2872,38 @@ class StageOneScreens(QWidget):
                 )
                 scroll.setWidget(view)
             self.stack.addWidget(scroll)
+            screen = self.learning if view is self.learning_scroll else view
+            screen.switch_view.clicked.connect(self._open_switcher)
         self.navigation = NavigationRail(self.SCREEN_NAMES, self.select_screen)
-        for button, target in self.conversation.nav_buttons.values():
-            button.clicked.connect(lambda checked=False, name=target: self.select_screen(name))
+        for label, (button, target) in self.conversation.nav_buttons.items():
+            if label == "Training":
+                button.clicked.connect(self.focus_local_training)
+            elif label != "Tools":
+                button.clicked.connect(lambda checked=False, name=target: self.select_screen(name))
         for button, target in self.conversation.quick_actions.values():
             if target == "Web Search":
                 button.clicked.connect(self.focus_web_search)
             else:
                 button.clicked.connect(lambda checked=False, name=target: self.select_screen(name))
+        self.switcher = QMenu(self)
+        self.switcher.setAccessibleName("Switch dashboard")
+        for title, destination in (
+            ("Home", "Home"), ("Chat", "Conversation"), ("Projects", "Projects"),
+            ("Conversations", "Sessions"), ("Tasks", "Personal AI"),
+            ("Code and build", "Creation"), ("Security", "Security"),
+            ("Improve Virgo", "Learning"), ("Users", "USER"),
+            ("Device setup", "Onboarding"), ("System health", "Health"),
+            ("Permissions", "Permissions"), ("Diagnostics", "Diagnostics"), ("Settings", "Settings"),
+        ):
+            if destination in ("Creation", "Onboarding"):
+                self.switcher.addSeparator()
+            self.switcher.addAction(title, lambda checked=False, name=destination: self.select_screen(name))
+        self.switcher.addSeparator()
+        self.switcher.addAction("SLM training", self.focus_local_training)
+        self.switcher.addAction("Self-build", lambda: self._show_learning_section(self.learning.build_heading))
+        self.switch_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self.switch_shortcut.activated.connect(self._open_switcher)
         self.conversation.view_all.clicked.connect(lambda: self.select_screen("Sessions"))
-        self.conversation.model_label.clicked.connect(lambda: self.select_screen("Settings"))
         self.conversation.profile.clicked.connect(lambda: self.select_screen("Settings"))
         self.conversation.notifications.clicked.connect(lambda: self.select_screen("Health"))
         layout = QHBoxLayout(self)
@@ -2510,8 +2913,9 @@ class StageOneScreens(QWidget):
         layout.addWidget(self.conversation.sidebar, 1)
         layout.addWidget(self.stack, 4)
         tools_menu = QMenu(self)
+        tools_menu.addAction("Search the web", self.focus_web_search)
+        tools_menu.addAction("Local SLM training", self.focus_local_training)
         for label, page in (
-            ("Search the web", "Conversation"),
             ("Code & build", "Creation"),
             ("Memory & learning", "Learning"),
             ("Security", "Security"),
@@ -2520,34 +2924,79 @@ class StageOneScreens(QWidget):
             ("Permissions", "Permissions"),
             ("Diagnostics", "Diagnostics"),
         ):
-            tools_menu.addAction(label, lambda name=page: self.select_screen(name))
+            tools_menu.addAction(label, lambda checked=False, name=page: self.select_screen(name))
         self.conversation.nav_buttons["Tools"][0].setMenu(tools_menu)
+        tools_menu.addAction("Self-build", lambda: self._show_learning_section(self.learning.build_heading))
         self.conversation.collapse.clicked.connect(self.toggle_sidebar)
         self.sidebar_shortcut = QShortcut(QKeySequence("Ctrl+B"), self)
         self.sidebar_shortcut.activated.connect(self.toggle_sidebar)
+        self.conversation.body.currentChanged.connect(self._sync_chat_navigation)
         self.select_screen("Home")
+
+    def _open_switcher(self) -> None:
+        trigger = self.sender()
+        if isinstance(trigger, QPushButton):
+            self.switcher.popup(trigger.mapToGlobal(trigger.rect().bottomLeft()))
+        else:
+            self.switcher.popup(self.mapToGlobal(QPoint(
+                max(12, (self.width() - self.switcher.sizeHint().width()) // 2), 22
+            )))
+
+    def _show_learning_section(self, heading: QLabel) -> None:
+        if heading is self.learning.training_heading:
+            self.focus_local_training()
+            return
+        self.select_screen("Learning")
+        QTimer.singleShot(0, self, lambda: self.learning_scroll.verticalScrollBar().setValue(heading.y() - 14))
+
+    def _sync_chat_navigation(self, index: int) -> None:
+        if self.stack.currentWidget() is self.conversation:
+            self._selected_name = "Conversation" if index else "Home"
+            self.navigation.select(self._selected_name)
+
+    def focus_local_training(self) -> None:
+        self.select_screen("Learning")
+        # The first visit reflows wrapped labels once the viewport is visible.
+        QTimer.singleShot(0, self, self._reveal_local_training)
+
+    def _reveal_local_training(self) -> None:
+        if self.stack.currentWidget() is self.learning_scroll:
+            self.learning.conversation_learning_consent.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            self.learning_scroll.verticalScrollBar().setValue(self.learning.training_heading.y() - 16)
 
     def focus_web_search(self) -> None:
         self.select_screen("Conversation")
-        self.conversation.text_input.setText("Search web for ")
-        self.conversation.text_input.setFocus()
+        editor = self.conversation.text_input
+        draft = editor.toPlainText()
+        if not draft.casefold().startswith("search web for "):
+            editor.setText("Search web for " + draft)
+        editor.setFocus()
 
     def toggle_sidebar(self) -> None:
         sidebar = self.conversation.sidebar
         sidebar.setHidden(not sidebar.isHidden())
-        self.conversation.collapse.setText("›" if sidebar.isHidden() else "‹")
+        self.conversation.collapse.setToolTip(
+            "Show sidebar (Ctrl+B)" if sidebar.isHidden() else "Hide sidebar (Ctrl+B)"
+        )
 
     def select_screen(self, name: str) -> None:
         if name not in self.SCREEN_NAMES:
             raise ValueError(f"Unknown Stage 1 screen: {name}")
         actual = "Conversation" if name == "Home" else name
+        if actual != "Conversation" and self.conversation.sidebar.isHidden():
+            self.toggle_sidebar()
         self.stack.setCurrentIndex(self._page_names.index(actual))
+        if actual == "Learning":
+            self.learning_scroll.verticalScrollBar().setValue(0)
         if actual == "Conversation":
             self.conversation.body.setCurrentIndex(0 if name == "Home" else 1)
         self._selected_name = name
         self.navigation.select(name)
-        for button, target in self.conversation.nav_buttons.values():
-            button.setProperty("active", target == actual)
+        for label, (button, target) in self.conversation.nav_buttons.items():
+            active = target == actual
+            if label == "Tools":
+                active = actual in {"Creation", "Security", "Diagnostics", "Permissions", "Health", "Onboarding"}
+            button.setProperty("active", active)
             button.style().unpolish(button)
             button.style().polish(button)
 
@@ -2558,6 +3007,8 @@ class StageOneScreens(QWidget):
         """Retain the former tab host's presentation-only query API."""
         current = self.stack.currentWidget()
         assert current is not None
+        if isinstance(current, QScrollArea) and current.widget() in (self.settings, self.users):
+            return current.widget()
         return current
 
     def tabText(self, index: int) -> str:  # noqa: N802

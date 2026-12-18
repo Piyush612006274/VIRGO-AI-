@@ -17,18 +17,19 @@ class SpeechUpdate:
 
 class SpeechSegmenter:
     def __init__(
-        self, *, silence_seconds=0.65, minimum_voiced=0.20, maximum_seconds=18
+        self, *, silence_seconds=0.65, minimum_voiced=0.12, maximum_seconds=18
     ):
         self.silence_seconds = silence_seconds
         self.minimum_voiced = minimum_voiced
         self.maximum_seconds = maximum_seconds
-        self.noise = 0.002
+        self.noise = 0.0015
         self.reset()
 
     def reset(self):
         self._preroll = deque(maxlen=12)
         self._chunks = []
         self._candidate = 0.0
+        self._gap = 0.0
         self._voiced = 0.0
         self._silence = 0.0
         self._duration = 0.0
@@ -38,9 +39,16 @@ class SpeechSegmenter:
         if chunk.sample_format != "int16":
             raise ValueError("Hands-free endpointing requires int16 PCM")
         samples = np.frombuffer(chunk.pcm_bytes, dtype="<i2").astype(np.float32) / 32768
-        rms = float(np.sqrt(np.mean(samples * samples)))
+        # A microphone's DC bias is not speech. Measure AC energy per channel.
+        samples = samples.reshape(-1, chunk.channels)
+        rms = float(np.sqrt(np.mean(np.var(samples, axis=0))))
         duration = chunk.frame_count / chunk.sample_rate
-        threshold = max(0.008, min(0.045, self.noise * 3.5))
+        # Use a lower release threshold for soft trailing syllables. A brief
+        # gap between consonants should not discard a short "haan" or "yes".
+        if self.speaking:
+            threshold = max(0.003, min(0.035, self.noise * 2))
+        else:
+            threshold = max(0.004, min(0.045, self.noise * 3))
         voiced = rms >= threshold
         level = min(1.0, rms * 12)
         started = False
@@ -48,10 +56,13 @@ class SpeechSegmenter:
             self._preroll.append(chunk)
             if not voiced:
                 self.noise = 0.98 * self.noise + 0.02 * min(rms, threshold)
-                self._candidate = 0
+                self._gap += duration
+                if self._gap > 0.04:
+                    self._candidate = 0
                 return SpeechUpdate(level)
+            self._gap = 0.0
             self._candidate += duration
-            if self._candidate < 0.10:
+            if self._candidate < min(0.12, self.minimum_voiced):
                 return SpeechUpdate(level)
             self.speaking = True
             started = True

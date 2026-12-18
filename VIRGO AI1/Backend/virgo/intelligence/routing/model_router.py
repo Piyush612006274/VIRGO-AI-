@@ -17,7 +17,7 @@ from virgo.contracts.protocols import LLMProviderProtocol
 class ModelRouter:
     """Resolve an explicit model name to a registered local provider."""
 
-    def __init__(self, providers: Sequence[LLMProviderProtocol]) -> None:
+    def __init__(self, providers: Sequence[LLMProviderProtocol], *, lazy: bool = False) -> None:
         if not providers:
             raise ValidationError(
                 "ModelRouter requires at least one provider", source_module=__name__
@@ -25,7 +25,8 @@ class ModelRouter:
         self._providers = tuple(providers)
         self._lock = RLock()
         self._model_map: dict[str, LLMProviderProtocol] = {}
-        self.refresh()
+        if not lazy:
+            self.refresh()
 
     @property
     def providers(self) -> tuple[LLMProviderProtocol, ...]:

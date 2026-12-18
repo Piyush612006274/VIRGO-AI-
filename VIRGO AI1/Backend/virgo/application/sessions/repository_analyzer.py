@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,7 +56,7 @@ class RepositoryAnalyzer:
         self.database = Path(database)
         self.database.parent.mkdir(parents=True, exist_ok=True)
         self.fts_available = False
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS repo_index_status ("
                 "repo_id TEXT PRIMARY KEY, file_count INTEGER NOT NULL, "
@@ -139,7 +140,7 @@ class RepositoryAnalyzer:
 
         counts: Counter[str] = Counter()
         inserted = 0
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             old_ids = [row[0] for row in db.execute(
                 "SELECT id FROM repo_index_chunks WHERE repo_id=?", (repo_id,)
             )]
@@ -202,7 +203,7 @@ class RepositoryAnalyzer:
         return summary
 
     def status(self, repo_id: str) -> dict[str, object] | None:
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             row = db.execute(
                 "SELECT file_count,indexed_files,indexed_bytes,languages,indexed_at "
                 "FROM repo_index_status WHERE repo_id=?", (repo_id,)
@@ -224,7 +225,7 @@ class RepositoryAnalyzer:
         terms = self._terms(query)
         if not terms:
             return []
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             if self.fts_available:
                 match = " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
                 try:
@@ -239,7 +240,7 @@ class RepositoryAnalyzer:
                 rows = []
         if not rows:
             # Portable fallback for SQLite builds without FTS5.
-            with sqlite3.connect(self.database) as db:
+            with closing(sqlite3.connect(self.database)) as db, db:
                 all_rows = db.execute(
                     "SELECT path,start_line,content FROM repo_index_chunks WHERE repo_id=?",
                     (repo_id,),
@@ -265,7 +266,7 @@ class RepositoryAnalyzer:
             f"{name}: {count}" for name, count in status["languages"].items()
         ) or "text files"
         excerpts = self.retrieve(repo_id, query)
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             files = db.execute(
                 "SELECT path,language,symbols FROM repo_index_files WHERE repo_id=? ORDER BY path LIMIT 600",
                 (repo_id,),

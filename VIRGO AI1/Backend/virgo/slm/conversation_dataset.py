@@ -346,10 +346,18 @@ def validate_dataset_split(train_rows: list[dict], evaluation_rows: list[dict]) 
         )
         for row in combined
     ]
+    def similar(a, b):
+        if a == b:
+            return True
+        if 2 * min(len(a), len(b)) < 0.92 * (len(a) + len(b)):
+            return False
+        matcher = SequenceMatcher(None, a, b)
+        return matcher.quick_ratio() >= 0.92 and matcher.ratio() >= 0.92
+
     for left_index, left in enumerate(fingerprints):
         for right in fingerprints[left_index + 1:]:
             if any(
-                a == b or SequenceMatcher(None, a, b).ratio() >= 0.92
+                similar(a, b)
                 for a, b in zip(left, right)
             ):
                 raise ValueError("Train/evaluation examples contain duplicate or near-duplicate prompts.")

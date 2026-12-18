@@ -295,7 +295,9 @@ def test_orb_returns_to_workspace_slot_and_uses_compact_desktop_bar(app):
     assert not panel.surface.isVisible()
 
 
-def test_floating_prompt_routes_through_the_existing_chat_controller(app, tmp_path):
+def test_floating_prompt_routes_through_the_existing_chat_controller(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("VIRGO_LLM_MODE", "legacy")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     from functools import partial
 
     from apps.desktop.controller import DesktopApplicationController
@@ -320,7 +322,10 @@ def test_floating_prompt_routes_through_the_existing_chat_controller(app, tmp_pa
 
     panel = chat.floating_assistant
     panel.set_desktop_mode("controls")
+    starts = []
+    monkeypatch.setattr(controller, "_start_live", lambda: starts.append(True))
     panel.control_mic_button.click()
+    assert starts == [True]
     assert chat.microphone.isChecked()
     assert not controller.live_voice.muted
     panel.speaker_button.click()

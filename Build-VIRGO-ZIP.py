@@ -19,6 +19,7 @@ EXCLUDED_ASSETS = {
 def source_files():
     roots = [
         ROOT / "Launch-VIRGO.ps1",
+        ROOT / "Train-VIRGO.ps1",
         ROOT / "VIRGO_PENDING_FUNCTIONS_DEADLINE.txt",
         ROOT / "Build-VIRGO-ZIP.py",
         ROOT / "VIRGO AI1" / "Backend" / "requirements.txt",

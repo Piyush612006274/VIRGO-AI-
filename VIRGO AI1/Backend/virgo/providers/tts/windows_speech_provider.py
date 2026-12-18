@@ -1,4 +1,4 @@
-"""Local Windows System.Speech text-to-speech provider."""
+"""Local Windows text-to-speech provider with a System.Speech fallback."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from virgo.contracts.errors import (
     ValidationError,
 )
 from virgo.contracts.models import TTSAudioResult, TTSRequest
+from virgo.providers.tts.sapi import SapiWindowsSpeechBackend
 
 DEFAULT_POWERSHELL_PATH = Path(
     r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -30,7 +31,9 @@ LIST_VOICES_SCRIPT = """
 Add-Type -AssemblyName System.Speech
 $synthesizer = [System.Speech.Synthesis.SpeechSynthesizer]::new()
 try {
-    $synthesizer.GetInstalledVoices() | ForEach-Object {
+    $synthesizer.GetInstalledVoices() | Where-Object {
+        $_.Enabled -and $_.VoiceInfo.Gender -eq 'Female'
+    } | ForEach-Object {
         [Console]::Out.WriteLine($_.VoiceInfo.Name)
     }
 } finally {
@@ -45,6 +48,9 @@ $synthesizer = [System.Speech.Synthesis.SpeechSynthesizer]::new()
 $memory = [System.IO.MemoryStream]::new()
 try {
     $synthesizer.SelectVoice([string]$request.voice)
+    if ($synthesizer.Voice.Gender -ne 'Female' -or $synthesizer.Voice.Name -ne $request.voice) {
+        throw 'Requested female voice unavailable'
+    }
     $synthesizer.Rate = [int]$request.speaking_rate
     $synthesizer.SetOutputToWaveStream($memory)
     $synthesizer.Speak([string]$request.text)
@@ -136,7 +142,7 @@ class WindowsSpeechTTSProvider:
                 "timeout_seconds must be between zero and 300",
                 source_module=__name__,
             )
-        self._backend = backend or PowerShellWindowsSpeechBackend()
+        self._backend = backend or SapiWindowsSpeechBackend()
         self._timeout_seconds = float(timeout_seconds)
         self._voices: tuple[str, ...] = ()
 
@@ -148,7 +154,16 @@ class WindowsSpeechTTSProvider:
         if self.is_ready:
             return
         try:
-            voices = self._backend.list_voices(self._timeout_seconds)
+            if isinstance(self._backend, SapiWindowsSpeechBackend):
+                try:
+                    voices = self._backend.list_voices(self._timeout_seconds)
+                except ImportError:
+                    voices = ()
+                if not voices:
+                    self._backend = PowerShellWindowsSpeechBackend()
+                    voices = self._backend.list_voices(self._timeout_seconds)
+            else:
+                voices = self._backend.list_voices(self._timeout_seconds)
         except subprocess.TimeoutExpired as error:
             raise self._timeout_error(
                 "Windows speech loading timed out", error
@@ -166,6 +181,8 @@ class WindowsSpeechTTSProvider:
                 source_module=__name__,
             )
         self._voices = voices
+
+    female_voices_only = True
 
     def list_voices(self) -> tuple[str, ...]:
         if not self.is_ready:

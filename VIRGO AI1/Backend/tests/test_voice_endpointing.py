@@ -50,6 +50,27 @@ def test_a_single_click_is_not_a_speech_turn():
     assert not any(u.started or u.utterance for u in updates)
 
 
+def test_quiet_short_confirmation_with_consonant_gap_is_one_turn():
+    segmenter = SpeechSegmenter()
+    amplitudes = [0] * 10 + [0.009, 0.009, 0, 0.009, 0.009, 0.009] + [0] * 25
+    updates = [segmenter.feed(chunk(value, i)) for i, value in enumerate(amplitudes)]
+    assert sum(u.started for u in updates) == 1
+    utterances = [u.utterance for u in updates if u.utterance]
+    assert len(utterances) == 1
+    assert utterances[0][0].sequence <= 10
+
+
+def test_dc_bias_is_not_speech():
+    from dataclasses import replace
+
+    segmenter = SpeechSegmenter()
+    for i in range(100):
+        block = chunk(sequence=i)
+        pcm = np.full(block.frame_count, 1500, dtype="<i2").tobytes()
+        update = segmenter.feed(replace(block, pcm_bytes=pcm))
+        assert not update.started and not update.utterance
+
+
 def test_continuous_speech_is_bounded():
     segmenter = SpeechSegmenter(maximum_seconds=1)
     outputs = [segmenter.feed(chunk(0.08, i)) for i in range(50)]

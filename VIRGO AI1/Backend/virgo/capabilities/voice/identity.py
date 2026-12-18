@@ -28,6 +28,8 @@ class VoiceIdentityService:
 
     def resolve(self, selected_voice: str | None = None) -> VoiceProfileSelection:
         voices = self._provider.list_voices()
+        if getattr(self._provider, "female_voices_only", False) is not True:
+            voices = tuple(v for v in voices if v in self.PREFERRED_FEMALE_VOICES)
         if not voices:
             return VoiceProfileSelection(
                 active=None,
@@ -39,10 +41,10 @@ class VoiceIdentityService:
             (voice for voice in self.PREFERRED_FEMALE_VOICES if voice in voices),
             None,
         )
-        selected_is_female = selected_voice in self.PREFERRED_FEMALE_VOICES
+        # The inventory has already been filtered by gender. Preserve an
+        # explicitly chosen voice even if its name isn't on the preference list.
         active_voice = (
-            selected_voice if selected_is_female and selected_voice in voices
-            else female_voice or (selected_voice if selected_voice in voices else voices[0])
+            selected_voice if selected_voice in voices else female_voice or voices[0]
         )
         fallback_used = selected_voice is not None and selected_voice != active_voice
         profiles = tuple(

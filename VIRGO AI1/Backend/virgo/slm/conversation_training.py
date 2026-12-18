@@ -1,12 +1,12 @@
-"""Train versioned local adapters exclusively from human-reviewed data."""
+"""Versioned adapters from reviewed conversations or an isolated synthetic curriculum."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import random
 import shutil
-import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -201,11 +201,30 @@ def train_conversation_adapter(
         _training_lock.release()
 
 
+def train_companion(directory: Path, *, max_epochs: int, learning_rate: float) -> dict:
+    """Explicit CLI run. Never read the user's chat, review or teacher data here."""
+    from virgo.slm.provider import VirgoSLMProvider
+
+    base = directory / "models" / "virgo-slm"
+    if not _training_lock.acquire(blocking=False):
+        raise RuntimeError("Another training run is in progress.")
+    try:
+        if not VirgoSLMProvider(base).list_models():
+            raise RuntimeError("Missing or invalid local model.")
+        return _train_conversation_adapter(
+            base, directory / "learning" / "conversation_adapter", [],
+            synthetic=True, max_epochs=max_epochs, learning_rate=learning_rate,
+        )
+    finally:
+        _training_lock.release()
+
+
 def _train_conversation_adapter(
     base_dir: Path,
     data_root: Path,
     sources: list[Path],
     *,
+    synthetic: bool = False,
     pause_event: threading.Event | None = None,
     cancel_event: threading.Event | None = None,
     max_epochs: int | None = None,
@@ -213,8 +232,23 @@ def _train_conversation_adapter(
 ) -> dict:
     if isinstance(learning_rate, bool) or not isinstance(learning_rate, (int, float)) or not 0 < learning_rate <= 0.001:
         raise ValueError("Learning rate must be above zero and at most 0.001.")
-    dataset = _training_dataset(sources)
-    resources = training_resource_status()
+    from virgo.slm.companion import LOCAL_INSTRUCTION, synthetic_dataset
+
+    if synthetic:
+        dataset = synthetic_dataset()
+        # Short sequences, single examples and gradient checkpointing only for
+        # this fixed 135M pack. Leave the normal desktop RAM guard unchanged.
+        if _read_json(base_dir / "manifest.json").get("base_model") != "HuggingFaceTB/SmolLM2-135M-Instruct":
+            raise ValueError("The companion pack requires SmolLM2-135M-Instruct.")
+        available = _available_memory_bytes()
+        minimum = 1024**3
+        ready = (available or 0) >= minimum
+        resources = dict(available_memory_bytes=available, minimum_memory_bytes=minimum,
+                         threads=4, ready=ready,
+                         reason="Ready" if ready else "Short-sequence training needs at least 1 GiB of free RAM.")
+    else:
+        dataset = _training_dataset(sources)
+        resources = training_resource_status()
     if not resources["ready"]:
         raise RuntimeError(resources["reason"])
     if not (base_dir / "manifest.json").is_file():
@@ -231,7 +265,7 @@ def _train_conversation_adapter(
     )
     from virgo.slm.self_build_sft import attach_lora, load_adapter, mean_loss
 
-    torch.set_num_threads(MAX_TRAINING_THREADS)
+    torch.set_num_threads(resources["threads"])
     try:
         torch.set_num_interop_threads(1)
     except RuntimeError:
@@ -247,6 +281,8 @@ def _train_conversation_adapter(
         use_safetensors=True,
         low_cpu_mem_usage=True,
     )
+    if synthetic:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     adapters = attach_lora(model)
     active_adapter = Path(data_root) / "adapter.safetensors"
     if active_adapter.is_file():
@@ -254,13 +290,16 @@ def _train_conversation_adapter(
 
     def encode(prompt: str, answer: str):
         prefix = tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}],
+            [{"role": "system", "content": LOCAL_INSTRUCTION},
+             {"role": "user", "content": prompt}],
             tokenize=True,
             add_generation_prompt=True,
         )[-320:]
         suffix = tokenizer.encode(
             answer + tokenizer.eos_token, add_special_tokens=False
         )[:320]
+        if synthetic and len(prefix) + len(suffix) > 180:
+            raise ValueError("Synthetic example exceeds short-sequence memory budget.")
         ids = torch.tensor([prefix + suffix], dtype=torch.long)
         labels = ids.clone()
         labels[:, :len(prefix)] = -100
@@ -282,7 +321,15 @@ def _train_conversation_adapter(
         if type(max_epochs) is not int or not 1 <= max_epochs <= 3:
             raise ValueError("Training epochs must be between 1 and 3.")
         epochs = max_epochs
-    for _ in range(epochs):
+    scheduler = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=epochs * len(training), eta_min=learning_rate / 5
+        ) if synthetic else None
+    )
+    for epoch in range(epochs):
+        if synthetic:
+            random.Random(7 + epoch).shuffle(training)
+            print(f"Starting epoch {epoch + 1}/{epochs} on {len(training)} examples", flush=True)
         model.train()
         for ids, labels in training:
             while pause_event is not None and pause_event.is_set():
@@ -292,13 +339,24 @@ def _train_conversation_adapter(
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Training cancelled at a safe batch boundary.")
             optimizer.zero_grad(set_to_none=True)
-            loss = model(input_ids=ids, labels=labels).loss
+            loss = model(input_ids=ids, labels=labels, use_cache=False).loss
             loss.backward()
+            if scheduler:
+                torch.nn.utils.clip_grad_norm_(
+                    optimizer.param_groups[0]["params"], 1.0, error_if_nonfinite=True
+                )
             optimizer.step()
+            if scheduler:
+                scheduler.step()
     after_loss = mean_loss(model, heldout)
     after_outputs = generate_outputs(model, tokenizer)
     after_quality = evaluate_outputs(after_outputs)
     quality = compare_evaluations(before_quality, after_quality)
+    samples = {}
+    if synthetic:
+        samples = generate_outputs(model, tokenizer, [
+            {"id": row["prompt"], "prompt": row["prompt"]} for row in heldout_rows
+        ])
     loss_improved = after_loss < before_loss - 1e-6
     activated = loss_improved and quality["passed"]
 
@@ -318,6 +376,9 @@ def _train_conversation_adapter(
         "version_id": version_id,
         "created_at": datetime.now(UTC).isoformat(),
         "status": "active" if activated else "rejected",
+        "source": "synthetic_companion" if synthetic else "reviewed_conversations",
+        "heldout_generations": samples,
+        "schedule": "cosine" if scheduler else "constant",
         "activated": activated,
         "dataset_hash": dataset["dataset_hash"],
         "training_examples": len(training_rows),

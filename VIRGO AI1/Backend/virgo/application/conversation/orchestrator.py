@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from threading import Event, RLock
 from typing import Protocol
 
@@ -34,6 +35,7 @@ from virgo.contracts.models import (
 )
 from virgo.contracts.protocols import LLMProviderProtocol
 from virgo.infrastructure.events import EventDispatcher
+from virgo.slm.local_skills import LocalSkills
 
 ChunkHandler = Callable[[ConversationStreamChunk], None]
 DEFAULT_PROVIDER_NAME = "virgo-slm"
@@ -85,6 +87,8 @@ class ConversationOrchestrator:
         dispatcher: EventDispatcher,
         state_store: ApplicationStateStore,
         session_persistence: SessionPersistenceProtocol | None = None,
+        *,
+        skill_directory: Path | None = None,
     ) -> None:
         if not isinstance(dispatcher, EventDispatcher):
             raise ValidationError(
@@ -100,6 +104,7 @@ class ConversationOrchestrator:
         self._dispatcher = dispatcher
         self._state_store = state_store
         self._session_persistence = session_persistence
+        self._local_skills = LocalSkills(skill_directory)
         self._active_lock = RLock()
         self._active_signal: Event | None = None
         self._active_correlation_id: str | None = None
@@ -176,6 +181,8 @@ class ConversationOrchestrator:
                 correlation_id=correlation_id,
             )
         identity_response = resolve_identity_response(conversation_input.text)
+        if identity_response is not None or not model.startswith("virgo-slm-"):
+            self._local_skills.cancel()
         if identity_response is not None:
             return self._run_deterministic_response(
                 conversation_input, model, correlation_id, identity_response, session_id, on_chunk
@@ -183,11 +190,16 @@ class ConversationOrchestrator:
 
         if model.startswith("virgo-slm-"):
             from virgo.capabilities.tools.desktop_actions import execute_action
+            from virgo.slm.quick_replies import quick_reply
             from virgo.slm.local_actions import (
                 execute_requested_app, execute_requested_website, execute_requested_vscode_path,
             )
 
-            action_response = execute_requested_app(conversation_input.text, execute_action)
+            action_response = self._local_skills.respond(
+                conversation_input.text, session_id, execute_action
+            )
+            if action_response is None:
+                action_response = execute_requested_app(conversation_input.text, execute_action)
             if action_response is None:
                 action_response = execute_requested_website(conversation_input.text, execute_action)
             if action_response is None:
@@ -196,6 +208,13 @@ class ConversationOrchestrator:
                 return self._run_deterministic_response(
                     conversation_input, model, correlation_id, action_response, session_id,
                     on_chunk, provider_name="virgo-local-action",
+                )
+            # The independent model answers ordinary conversation itself.
+            reply = None if model.startswith("virgo-slm-native-") else quick_reply(conversation_input.text)
+            if reply is not None:
+                return self._run_deterministic_response(
+                    conversation_input, model, correlation_id, reply, session_id,
+                    on_chunk, provider_name="virgo-local-conversation",
                 )
 
         try:
@@ -456,6 +475,12 @@ def build_virgo_system_instruction(
     model: str,
     supplemental_instruction: str | None,
 ) -> str:
+    if model.startswith("virgo-slm-"):
+        from virgo.slm.companion import LOCAL_INSTRUCTION
+
+        return LOCAL_INSTRUCTION + (
+            f"\nContext:\n{supplemental_instruction}" if supplemental_instruction else ""
+        )
     supplemental = (
         ""
         if supplemental_instruction is None

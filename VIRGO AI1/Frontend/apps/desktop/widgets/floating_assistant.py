@@ -67,6 +67,7 @@ class FloatingAssistantPanel(QWidget):
         )
         super().__init__(parent, flags)
         self.setObjectName("floatingAssistantPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAutoFillBackground(False)
@@ -403,6 +404,7 @@ class FloatingAssistantPanel(QWidget):
 
     def set_desktop_mode(self, mode: str | None = None, *, focus: bool = False) -> None:
         self._mode = "desktop"
+        self.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
         target = self._desktop_mode if mode is None else mode
         self._desktop_mode = target if target in {"prompt", "controls"} else "controls"
         if self._desktop_mode == "controls":
@@ -481,6 +483,7 @@ class FloatingAssistantPanel(QWidget):
 
     def set_workspace_orb_mode(self) -> None:
         self._mode = "workspace"
+        self.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, True)
         self._root_layout.removeWidget(self.control_stack)
         self.control_stack.hide()
         self.activity_chip.hide()
